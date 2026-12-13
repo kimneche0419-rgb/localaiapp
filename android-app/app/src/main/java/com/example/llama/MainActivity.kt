@@ -61,6 +61,16 @@ class MainActivity : AppCompatActivity() {
         userInputEt = findViewById(R.id.user_input)
         userActionFab = findViewById(R.id.fab)
 
+        // Restore the saved chat transcript, if any
+        lifecycleScope.launch(Dispatchers.Main) {
+            val saved = ChatHistory.load(applicationContext)
+            if (saved.isNotEmpty()) {
+                messages.addAll(saved)
+                messageAdapter.notifyItemRangeInserted(0, saved.size)
+                messagesRv.scrollToPosition(messages.size - 1)
+            }
+        }
+
         // Arm AI Chat initialization, then auto-download + load the recommended model
         lifecycleScope.launch(Dispatchers.Default) {
             engine = AiChat.getInferenceEngine(applicationContext)
@@ -221,6 +231,7 @@ class MainActivity : AppCompatActivity() {
                 messages.add(Message(UUID.randomUUID().toString(), userMsg, true))
                 lastAssistantMsg.clear()
                 messages.add(Message(UUID.randomUUID().toString(), lastAssistantMsg.toString(), false))
+                lifecycleScope.launch(Dispatchers.IO) { ChatHistory.save(applicationContext, messages) }
 
                 generationJob = lifecycleScope.launch(Dispatchers.Default) {
                     val prompt = when (val intent = WebInfo.detectIntent(userMsg)) {
@@ -232,6 +243,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     engine.sendUserPrompt(prompt)
                         .onCompletion {
+                            ChatHistory.save(applicationContext, messages)
                             withContext(Dispatchers.Main) {
                                 userInputEt.isEnabled = true
                                 userActionFab.isEnabled = true
