@@ -55,5 +55,7 @@ localaiapp/
 - **대화 기록 자동 저장** — 앱 재실행해도 이전 대화 그대로 복원
 - "날씨"/"검색" 키워드 감지 시 wttr.in / DuckDuckGo에서 실시간 정보를 가져와 답변에 반영
 - (Android만) ➕로 다른 `.gguf` 파일 수동 선택 가능, arm64-v8a 단일 ABI로 용량 최소화 (~37MB, 모델 제외)
+- (Android만) **예약 작업** — 상단 ⏰ 아이콘에서 "매일 아침 7시에 날씨 알려줘" 같은 질문을 예약, 지정
+  시각에 자동 실행돼 결과를 알림으로 받음 (앱이 꺼져 있어도 동작, 재부팅해도 다시 등록됨)
 
 자세한 내용은 [android-app/README.md](android-app/README.md), [ios-app/README.md](ios-app/README.md).

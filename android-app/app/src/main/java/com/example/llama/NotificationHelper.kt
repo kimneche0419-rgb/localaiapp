@@ -1,0 +1,74 @@
+package com.example.llama
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+
+/** Creates the notification channel and posts/updates scheduled-task notifications. */
+object NotificationHelper {
+    const val CHANNEL_ID = "scheduled_tasks"
+    private const val PROGRESS_NOTIFICATION_ID = 1
+
+    fun ensureChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "예약된 AI 작업",
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "예약 시각에 실행된 AI 답변 알림"
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    /** Ongoing notification shown while a scheduled task is running (required for a foreground service). */
+    fun buildProgressNotification(context: Context, label: String) =
+        NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.outline_alarm_24)
+            .setContentTitle("예약 작업 실행 중")
+            .setContentText(label)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+
+    fun progressNotificationId() = PROGRESS_NOTIFICATION_ID
+
+    fun showResult(context: Context, taskId: Long, prompt: String, result: String) {
+        ensureChannel(context)
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            taskId.toInt(),
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.outline_alarm_24)
+            .setContentTitle(prompt)
+            .setContentText(result)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(result))
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+
+        val hasPostPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        if (hasPostPermission) {
+            NotificationManagerCompat.from(context).notify(taskId.toInt(), notification)
+        }
+    }
+}
