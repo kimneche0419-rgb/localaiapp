@@ -1,0 +1,14 @@
+# Toolchain lives outside the repo (android-toolchain/), never check it in.
+
+# Android / Gradle build output
+android-app/*/build/
+android-app/.gradle/
+android-app/local.properties
+android-app/.idea/
+android-app/*.iml
+android-app/captures/
+android-app/.cxx/
+
+# Built artifacts: distributed via GitHub Releases (see .github/workflows/release.yml),
+# not committed to the repo.
+dist/
