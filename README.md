@@ -1,5 +1,7 @@
 # AiChat — llama.cpp 기반 AI 챗 앱 (Android + iOS)
 
+🌐 언어: **한국어** | [English](README.en.md) | [中文](README.zh.md)
+
 [![Release](https://img.shields.io/github/v/release/kimneche0419-rgb/localaiapp?label=release)](https://github.com/kimneche0419-rgb/localaiapp/releases/latest)
 [![Download APK](https://img.shields.io/badge/Download_APK-111111?style=for-the-badge&logo=android&logoColor=white&labelColor=142838&color=8ff586)](https://github.com/kimneche0419-rgb/localaiapp/releases/latest)
 
