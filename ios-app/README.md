@@ -17,18 +17,23 @@ Android 앱과 기능 동등한 iOS 버전. llama.cpp 공식 예제(`examples/ll
   모델 로드가 블로킹되던 것 → `Task.detached`로 분리)
 - `ChatView.swift`(SwiftUI)는 `@State`/`#Preview` 매크로가 bare `swiftc`에 매크로 플러그인이
   없어 전체 매크로 전개까지는 확인 못 함(Xcode 안에서만 가능) — 문법 자체는 표준 SwiftUI 패턴
+- `.xcodeproj/project.pbxproj`: 새 파일 6개 추가, 삭제한 데모 파일 5개 참조 제거, 저장소
+  레이아웃이 바뀌어 깨졌던 상대경로(`../../build-apple/llama.xcframework` 등) 수정.
+  `plutil -lint`로 포맷 유효성 통과 + 스크립트로 댕글링(참조는 있는데 선언 없는) 오브젝트
+  0개 확인 — 그래도 Xcode로 실제로 열어본 적은 없음
 
 **못 한 것**: 실제 iOS 시뮬레이터/기기에서 빌드·실행·동작 확인. Xcode 설치 후 직접 열어서
 Run 해봐야 최종 확인됨.
 
-## 빌드 방법 (로컬에 Xcode 설치된 상태에서)
+## 빌드 방법 (로컬에 Xcode 설치된 상태에서, 저장소 루트 기준)
 ```bash
-# 1. llama.cpp를 xcframework로 빌드 (저장소 루트에서, ../llama.cpp가 형제 디렉터리로 있어야 함)
-cd ../llama.cpp
+# 1. llama.cpp를 xcframework로 빌드 (ios-app과 형제 디렉터리에 있어야 함)
+cd llama.cpp
 ./build-xcframework.sh
+cd ..
 
 # 2. Xcode에서 열기
-open ../ios-app/llama.swiftui.xcodeproj
+open ios-app/llama.swiftui.xcodeproj
 ```
 Xcode에서:
 1. `build-apple/llama.xcframework`를 프로젝트 네비게이터로 드래그&드롭
