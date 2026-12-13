@@ -1,7 +1,33 @@
+import java.io.ByteArrayOutputStream
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.jetbrains.kotlin.android)
 }
+
+/** "v1.1.0" (exactly on a tag) or "v1.1.0-3-gabcdef" (3 commits past it) -> "1.1.0". */
+fun gitVersionName(): String {
+    val out = ByteArrayOutputStream()
+    return try {
+        project.exec {
+            commandLine("git", "describe", "--tags", "--always")
+            standardOutput = out
+        }
+        out.toString().trim().removePrefix("v").substringBefore("-")
+    } catch (e: Exception) {
+        "1.0.0"
+    }
+}
+
+/** "1.1.0" -> 10100, so release ordering (and Android's upgrade check) stays monotonic. */
+fun versionCodeFor(name: String): Int {
+    val parts = name.split(".").mapNotNull { it.toIntOrNull() }
+    val (major, minor, patch) = Triple(parts.getOrElse(0) { 1 }, parts.getOrElse(1) { 0 }, parts.getOrElse(2) { 0 })
+    return major * 10000 + minor * 100 + patch
+}
+
+val appVersionName = gitVersionName()
+val appVersionCode = versionCodeFor(appVersionName)
 
 android {
     namespace = "com.example.llama"
@@ -13,8 +39,8 @@ android {
         minSdk = 33
         targetSdk = 36
 
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
