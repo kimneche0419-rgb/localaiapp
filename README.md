@@ -1,13 +1,13 @@
 # AiChat — llama.cpp 기반 안드로이드 챗 앱
 
-[![Release](https://img.shields.io/github/v/release/kimneche0419-rgb/localamma?label=release)](https://github.com/kimneche0419-rgb/localamma/releases/latest)
-[![Download APK](https://img.shields.io/badge/Download_APK-111111?style=for-the-badge&logo=android&logoColor=white&labelColor=142838&color=8ff586)](https://github.com/kimneche0419-rgb/localamma/releases/latest)
+[![Release](https://img.shields.io/github/v/release/kimneche0419-rgb/localaiapp?label=release)](https://github.com/kimneche0419-rgb/localaiapp/releases/latest)
+[![Download APK](https://img.shields.io/badge/Download_APK-111111?style=for-the-badge&logo=android&logoColor=white&labelColor=142838&color=8ff586)](https://github.com/kimneche0419-rgb/localaiapp/releases/latest)
 
 온디바이스 llama.cpp 추론 + 날씨/정보 크롤링이 되는 심플한 안드로이드 AI 챗 앱.
 기본 모델(Qwen2.5-1.5B-Instruct)은 첫 실행 시 자동 다운로드됨.
 
 ## 설치 (APK 다운로드)
-1. [Releases](https://github.com/kimneche0419-rgb/localamma/releases/latest) 페이지에서 `AiChat-arm64-*.apk` 다운로드
+1. [Releases](https://github.com/kimneche0419-rgb/localaiapp/releases/latest) 페이지에서 `AiChat-arm64-*.apk` 다운로드
    (`v1.0.0` 같은 태그를 push하면 `.github/workflows/release.yml`이 자동으로 빌드해서 올림)
 2. 폰 **설정 → 앱 → 출처를 알 수 없는 앱 설치 허용** (사이드로딩이라 Play 서명이 아님)
 3. 다운로드한 apk 열어서 설치
