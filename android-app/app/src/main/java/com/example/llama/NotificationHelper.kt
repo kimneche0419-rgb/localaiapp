@@ -7,7 +7,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -50,7 +52,7 @@ object NotificationHelper {
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
-            taskId.toInt(),
+            taskId.hashCode(),
             openAppIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -64,11 +66,50 @@ object NotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
 
+        postIfAllowed(context, taskId.hashCode(), notification)
+    }
+
+    /**
+     * Shown when the OS refused to start the background service for a scheduled task (almost
+     * always because "Alarms & reminders" wasn't granted, so the alarm fired inexact and
+     * starting a foreground service from it isn't allowed). Tapping it jumps straight to the
+     * settings screen that grants it, so the next run actually works.
+     */
+    fun showStartupFailure(context: Context, taskId: Long) {
+        ensureChannel(context)
+        val settingsIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}"))
+        } else {
+            Intent(context, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_NEW_TASK }
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            taskId.hashCode(),
+            settingsIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.outline_alarm_24)
+            .setContentTitle("예약 작업 실행 실패")
+            .setContentText("'알람 및 리마인더' 권한이 꺼져 있어요. 눌러서 허용해 주세요.")
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .bigText("'알람 및 리마인더' 권한이 꺼져 있어서 예약 작업을 실행하지 못했어요. 눌러서 설정에서 허용해 주세요.")
+            )
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+
+        postIfAllowed(context, taskId.hashCode(), notification)
+    }
+
+    private fun postIfAllowed(context: Context, id: Int, notification: android.app.Notification) {
         val hasPostPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED
         if (hasPostPermission) {
-            NotificationManagerCompat.from(context).notify(taskId.toInt(), notification)
+            NotificationManagerCompat.from(context).notify(id, notification)
         }
     }
 }

@@ -1,7 +1,13 @@
 package com.example.llama.schedule
 
+import android.app.AlarmManager
 import android.app.TimePickerDialog
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.view.View
 import android.widget.CheckBox
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
@@ -20,6 +26,7 @@ class ScheduledTasksActivity : AppCompatActivity() {
 
     private lateinit var tasksRv: RecyclerView
     private lateinit var emptyHint: TextView
+    private lateinit var permissionBanner: View
     private val tasks = mutableListOf<ScheduledTask>()
     private lateinit var adapter: ScheduledTaskAdapter
 
@@ -29,13 +36,34 @@ class ScheduledTasksActivity : AppCompatActivity() {
 
         tasksRv = findViewById(R.id.tasks)
         emptyHint = findViewById(R.id.empty_hint)
+        permissionBanner = findViewById(R.id.permission_banner)
         tasksRv.layoutManager = LinearLayoutManager(this)
         adapter = ScheduledTaskAdapter(tasks, ::handleToggle, ::handleDelete)
         tasksRv.adapter = adapter
 
         findViewById<FloatingActionButton>(R.id.fab_add).setOnClickListener { showAddTaskFlow() }
+        findViewById<View>(R.id.permission_fix_button).setOnClickListener { openExactAlarmSettings() }
 
         loadTasks()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updatePermissionBanner()
+    }
+
+    private fun updatePermissionBanner() {
+        val needsPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            !(getSystemService(AlarmManager::class.java)).canScheduleExactAlarms()
+        permissionBanner.visibility = if (needsPermission) View.VISIBLE else View.GONE
+    }
+
+    private fun openExactAlarmSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            startActivity(
+                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName"))
+            )
+        }
     }
 
     private fun loadTasks() {

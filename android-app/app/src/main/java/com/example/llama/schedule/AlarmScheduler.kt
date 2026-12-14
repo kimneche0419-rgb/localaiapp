@@ -48,7 +48,7 @@ object AlarmScheduler {
         }
         return PendingIntent.getBroadcast(
             context,
-            taskId.toInt(),
+            taskId.hashCode(),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
