@@ -16,6 +16,7 @@ import android.widget.Toast
 import androidx.activity.addCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
@@ -157,6 +158,8 @@ class MainActivity : AppCompatActivity() {
         val crawlingOn = AppPreferences.isWebCrawlingEnabled(this)
         menu.menu.add(0, 2, 0, if (crawlingOn) "웹 크롤링 끄기 (현재 켜짐)" else "웹 크롤링 켜기 (현재 꺼짐)")
         menu.menu.add(0, 3, 0, "모델 목록")
+        val styleOn = AppPreferences.getStyleProfile(this).isNotBlank()
+        menu.menu.add(0, 4, 0, if (styleOn) "답변 스타일 설정 (적용 중)" else "답변 스타일 설정")
         menu.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> attachmentPicker.launch(arrayOf("*/*"))
@@ -169,10 +172,35 @@ class MainActivity : AppCompatActivity() {
                     ).show()
                 }
                 3 -> startActivity(Intent(this, ModelsActivity::class.java))
+                4 -> showStyleProfileDialog()
             }
             true
         }
         menu.show()
+    }
+
+    /** Lets the user describe how replies should sound (tone, length, emoji use, etc.).
+     * Saved text is prepended as instruction context on every prompt from then on: this is
+     * in-context style steering (no model weights change), which is the only kind of
+     * "fine-tuning" that's actually feasible to run live on a phone. */
+    private fun showStyleProfileDialog() {
+        val input = android.widget.EditText(this).apply {
+            setText(AppPreferences.getStyleProfile(this@MainActivity))
+            hint = "예: 반말로, 이모지 섞어서, 3줄 이내로 짧게 답해줘"
+            minLines = 4
+            gravity = android.view.Gravity.TOP
+            setPadding(32, 24, 32, 24)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("답변 스타일 설정")
+            .setMessage("원하는 말투/스타일을 적어두면 모든 답변에 적용돼요. 비워두면 끔.")
+            .setView(input)
+            .setPositiveButton("저장") { _, _ ->
+                AppPreferences.setStyleProfile(this, input.text.toString().trim())
+                Toast.makeText(this, "스타일을 저장했어요", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("취소", null)
+            .show()
     }
 
     private val attachmentPicker = registerForActivityResult(
@@ -426,6 +454,10 @@ class MainActivity : AppCompatActivity() {
                     }
                     if (attachmentTextAtSend != null) {
                         prompt = "다음은 첨부 파일 '$attachmentNameAtSend'의 내용이야:\n$attachmentTextAtSend\n\n$prompt"
+                    }
+                    val style = AppPreferences.getStyleProfile(this@MainActivity)
+                    if (style.isNotBlank()) {
+                        prompt = "다음 스타일/말투를 지켜서 답해줘: \"$style\"\n\n$prompt"
                     }
                     engine.sendUserPrompt(prompt)
                         .onCompletion {
