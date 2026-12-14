@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">AI Chat basic sample</string>
+    <string name="accessibility_service_description">사용자가 켠 경우에만 화면 내용 읽기, 버튼 탭, 텍스트 입력을 수행합니다. 채팅창에서 요청했을 때만 동작하며 백그라운드에서 자동으로 화면을 조작하지 않습니다.</string>
 </resources>

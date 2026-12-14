@@ -25,6 +25,9 @@ import com.arm.aichat.gguf.GgufMetadata
 import com.arm.aichat.gguf.GgufMetadataReader
 import com.example.llama.schedule.AlarmScheduler
 import com.example.llama.schedule.ScheduledTasksActivity
+import com.example.llama.screen.AiAccessibilityService
+import com.example.llama.screen.ScreenControlActivity
+import com.example.llama.screen.ScreenIntent
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,6 +83,9 @@ class MainActivity : AppCompatActivity() {
                 val created = ConversationStore.create(applicationContext)
                 switchToConversation(created.id, emptyList())
             }
+        }
+        findViewById<ImageButton>(R.id.screen_control_button).setOnClickListener {
+            startActivity(Intent(this, ScreenControlActivity::class.java))
         }
 
         // Android 13+ requires runtime consent to post notifications (used by scheduled tasks)
@@ -295,12 +301,31 @@ class MainActivity : AppCompatActivity() {
                 lifecycleScope.launch(Dispatchers.IO) { ConversationStore.saveMessages(applicationContext, conversationIdAtSend, messages) }
 
                 generationJob = lifecycleScope.launch(Dispatchers.Default) {
-                    val prompt = when (val intent = WebInfo.detectIntent(userMsg)) {
-                        is WebInfo.Intent.Weather ->
-                            WebInfo.buildAugmentedPrompt(userMsg, WebInfo.fetchWeather(intent.location))
-                        is WebInfo.Intent.Search ->
-                            WebInfo.buildAugmentedPrompt(userMsg, WebInfo.fetchSearch(intent.query))
-                        null -> userMsg
+                    val screenAction = ScreenIntent.detect(userMsg)
+                    if (screenAction is ScreenIntent.Action.Tap || screenAction is ScreenIntent.Action.Type) {
+                        val confirmation = performScreenAction(screenAction)
+                        withContext(Dispatchers.Main) {
+                            replaceLastAssistantMessage(confirmation)
+                            userInputEt.isEnabled = true
+                            userActionFab.isEnabled = true
+                        }
+                        ConversationStore.saveMessages(applicationContext, conversationIdAtSend, messages)
+                        return@launch
+                    }
+
+                    val prompt = when {
+                        screenAction is ScreenIntent.Action.Read -> {
+                            val dump = AiAccessibilityService.instance?.dumpScreenText()
+                                ?: "(접근성 서비스가 꺼져 있어서 화면을 읽을 수 없음)"
+                            WebInfo.buildAugmentedPrompt(userMsg, dump)
+                        }
+                        else -> when (val intent = WebInfo.detectIntent(userMsg)) {
+                            is WebInfo.Intent.Weather ->
+                                WebInfo.buildAugmentedPrompt(userMsg, WebInfo.fetchWeather(intent.location))
+                            is WebInfo.Intent.Search ->
+                                WebInfo.buildAugmentedPrompt(userMsg, WebInfo.fetchSearch(intent.query))
+                            null -> userMsg
+                        }
                     }
                     engine.sendUserPrompt(prompt)
                         .onCompletion {
@@ -324,6 +349,28 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    /** Performs a tap/type screen command directly (no model call) and returns a confirmation message. */
+    private fun performScreenAction(action: ScreenIntent.Action): String {
+        val service = AiAccessibilityService.instance
+            ?: return "접근성 서비스가 꺼져 있어서 화면을 조작할 수 없어요. 상단 화면 제어 아이콘에서 켜주세요."
+        return when (action) {
+            is ScreenIntent.Action.Tap ->
+                if (service.tapOnText(action.target)) "'${action.target}' 눌렀어요."
+                else "'${action.target}'를 화면에서 찾지 못했어요."
+            is ScreenIntent.Action.Type ->
+                if (service.typeText(action.text)) "'${action.text}' 입력했어요."
+                else "포커스된 입력칸을 찾지 못했어요. 먼저 입력칸을 탭해 주세요."
+            ScreenIntent.Action.Read -> "" // handled via the model path, not here
+        }
+    }
+
+    private fun replaceLastAssistantMessage(content: String) {
+        val messageCount = messages.size
+        check(messageCount > 0 && !messages[messageCount - 1].isUser)
+        messages.removeAt(messageCount - 1).copy(content = content).let { messages.add(it) }
+        messageAdapter.notifyItemChanged(messages.size - 1)
     }
 
     /**
