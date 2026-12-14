@@ -4,7 +4,7 @@ import android.app.Service
 import android.content.Intent
 import android.os.IBinder
 import android.util.Log
-import com.example.llama.ChatHistory
+import com.example.llama.ConversationStore
 import com.example.llama.EngineProvider
 import com.example.llama.Message
 import com.example.llama.NotificationHelper
@@ -72,11 +72,12 @@ class ScheduledTaskService : Service() {
 
         NotificationHelper.showResult(this, taskId, task.prompt, result.toString().ifBlank { "(응답 없음)" })
 
-        // Also drop it into the chat history so it shows up next time the user opens the app.
-        val history = ChatHistory.load(this).toMutableList()
+        // Also drop it into the active conversation so it shows up next time the user opens the app.
+        val conversation = ConversationStore.getOrCreateActive(this)
+        val history = ConversationStore.loadMessages(this, conversation.id).toMutableList()
         history.add(Message(UUID.randomUUID().toString(), task.prompt, true))
         history.add(Message(UUID.randomUUID().toString(), result.toString(), false))
-        ChatHistory.save(this, history)
+        ConversationStore.saveMessages(this, conversation.id, history)
 
         if (task.repeatDaily) {
             AlarmScheduler.schedule(this, task) // re-arm for tomorrow

@@ -48,8 +48,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var engine: InferenceEngine
     private var generationJob: Job? = null
 
-    // Conversation states
+    // Conversation state
     private var isModelReady = false
+    private var currentConversationId: String = ""
     private val messages = mutableListOf<Message>()
     private val lastAssistantMsg = StringBuilder()
     private val messageAdapter = MessageAdapter(messages)
@@ -71,6 +72,15 @@ class MainActivity : AppCompatActivity() {
         findViewById<ImageButton>(R.id.schedule_button).setOnClickListener {
             startActivity(Intent(this, ScheduledTasksActivity::class.java))
         }
+        findViewById<ImageButton>(R.id.conversation_list_button).setOnClickListener {
+            conversationPicker.launch(Intent(this, ConversationsActivity::class.java))
+        }
+        findViewById<ImageButton>(R.id.new_chat_button).setOnClickListener {
+            lifecycleScope.launch {
+                val created = ConversationStore.create(applicationContext)
+                switchToConversation(created.id, emptyList())
+            }
+        }
 
         // Android 13+ requires runtime consent to post notifications (used by scheduled tasks)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -82,14 +92,11 @@ class MainActivity : AppCompatActivity() {
         // Re-arm any scheduled tasks (cheap no-op if there are none or they're already armed)
         lifecycleScope.launch(Dispatchers.IO) { AlarmScheduler.rescheduleAll(applicationContext) }
 
-        // Restore the saved chat transcript, if any
+        // Resume the most recently active conversation (or create one if this is a first launch)
         lifecycleScope.launch(Dispatchers.Main) {
-            val saved = ChatHistory.load(applicationContext)
-            if (saved.isNotEmpty()) {
-                messages.addAll(saved)
-                messageAdapter.notifyItemRangeInserted(0, saved.size)
-                messagesRv.scrollToPosition(messages.size - 1)
-            }
+            val active = ConversationStore.getOrCreateActive(applicationContext)
+            val saved = ConversationStore.loadMessages(applicationContext, active.id)
+            switchToConversation(active.id, saved)
         }
 
         // Arm AI Chat initialization, then auto-download + load the recommended model
@@ -107,6 +114,32 @@ class MainActivity : AppCompatActivity() {
                 // Otherwise, prompt user to select a different GGUF file manually
                 getContent.launch(arrayOf("*/*"))
             }
+        }
+    }
+
+    private val conversationPicker = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val id = result.data?.getStringExtra(ConversationsActivity.EXTRA_CONVERSATION_ID) ?: return@registerForActivityResult
+        if (id == currentConversationId) return@registerForActivityResult
+        lifecycleScope.launch {
+            val saved = ConversationStore.loadMessages(applicationContext, id)
+            switchToConversation(id, saved)
+        }
+    }
+
+    /** Swaps the on-screen chat for another conversation's transcript (or a fresh/empty one). */
+    private fun switchToConversation(conversationId: String, messagesToShow: List<Message>) {
+        generationJob?.cancel()
+        currentConversationId = conversationId
+        lastAssistantMsg.clear()
+        val previousSize = messages.size
+        messages.clear()
+        if (previousSize > 0) messageAdapter.notifyItemRangeRemoved(0, previousSize)
+        if (messagesToShow.isNotEmpty()) {
+            messages.addAll(messagesToShow)
+            messageAdapter.notifyItemRangeInserted(0, messagesToShow.size)
+            messagesRv.scrollToPosition(messages.size - 1)
         }
     }
 
@@ -253,12 +286,13 @@ class MainActivity : AppCompatActivity() {
                 userInputEt.text = null
                 userInputEt.isEnabled = false
                 userActionFab.isEnabled = false
+                val conversationIdAtSend = currentConversationId
 
                 // Update message states
                 messages.add(Message(UUID.randomUUID().toString(), userMsg, true))
                 lastAssistantMsg.clear()
                 messages.add(Message(UUID.randomUUID().toString(), lastAssistantMsg.toString(), false))
-                lifecycleScope.launch(Dispatchers.IO) { ChatHistory.save(applicationContext, messages) }
+                lifecycleScope.launch(Dispatchers.IO) { ConversationStore.saveMessages(applicationContext, conversationIdAtSend, messages) }
 
                 generationJob = lifecycleScope.launch(Dispatchers.Default) {
                     val prompt = when (val intent = WebInfo.detectIntent(userMsg)) {
@@ -270,7 +304,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     engine.sendUserPrompt(prompt)
                         .onCompletion {
-                            ChatHistory.save(applicationContext, messages)
+                            ConversationStore.saveMessages(applicationContext, conversationIdAtSend, messages)
                             withContext(Dispatchers.Main) {
                                 userInputEt.isEnabled = true
                                 userActionFab.isEnabled = true

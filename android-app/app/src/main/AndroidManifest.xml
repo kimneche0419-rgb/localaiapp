@@ -36,6 +36,11 @@
             android:exported="false"
             android:label="예약 작업" />
 
+        <activity
+            android:name=".ConversationsActivity"
+            android:exported="false"
+            android:label="채팅 목록" />
+
         <receiver
             android:name=".schedule.AlarmReceiver"
             android:exported="false" />
