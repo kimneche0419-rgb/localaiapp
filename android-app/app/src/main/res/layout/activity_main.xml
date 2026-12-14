@@ -85,12 +85,30 @@
             app:reverseLayout="true"
             tools:listitem="@layout/item_message_assistant"/>
 
+        <TextView
+            android:id="@+id/attachment_indicator"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingHorizontal="16dp"
+            android:visibility="gone"
+            android:textColor="?attr/colorAccent"
+            style="@style/TextAppearance.MaterialComponents.Caption" />
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:paddingStart="16dp"
+            android:paddingStart="4dp"
             android:paddingEnd="4dp">
+
+            <ImageButton
+                android:id="@+id/plus_button"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_vertical"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:src="@android:drawable/ic_input_add"
+                android:contentDescription="추가 기능" />
 
             <EditText
                 android:id="@+id/user_input"

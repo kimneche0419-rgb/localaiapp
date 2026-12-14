@@ -46,6 +46,11 @@
             android:exported="false"
             android:label="화면 제어" />
 
+        <activity
+            android:name=".ModelsActivity"
+            android:exported="false"
+            android:label="모델 목록" />
+
         <receiver
             android:name=".schedule.AlarmReceiver"
             android:exported="false" />

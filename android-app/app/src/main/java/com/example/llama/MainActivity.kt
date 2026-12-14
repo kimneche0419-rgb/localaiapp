@@ -7,8 +7,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.view.View
 import android.widget.EditText
 import android.widget.ImageButton
+import android.widget.PopupMenu
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.addCallback
@@ -23,6 +25,7 @@ import com.arm.aichat.AiChat
 import com.arm.aichat.InferenceEngine
 import com.arm.aichat.gguf.GgufMetadata
 import com.arm.aichat.gguf.GgufMetadataReader
+import com.arm.aichat.isModelLoaded
 import com.example.llama.schedule.AlarmScheduler
 import com.example.llama.schedule.ScheduledTasksActivity
 import com.example.llama.screen.AiAccessibilityService
@@ -46,6 +49,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var messagesRv: RecyclerView
     private lateinit var userInputEt: EditText
     private lateinit var userActionFab: FloatingActionButton
+    private lateinit var attachmentIndicator: TextView
 
     // Arm AI Chat inference engine
     private lateinit var engine: InferenceEngine
@@ -57,6 +61,10 @@ class MainActivity : AppCompatActivity() {
     private val messages = mutableListOf<Message>()
     private val lastAssistantMsg = StringBuilder()
     private val messageAdapter = MessageAdapter(messages)
+
+    // Pending "+" attachment, cleared after it's sent once
+    private var pendingAttachmentName: String? = null
+    private var pendingAttachmentText: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -72,6 +80,7 @@ class MainActivity : AppCompatActivity() {
         messagesRv.adapter = messageAdapter
         userInputEt = findViewById(R.id.user_input)
         userActionFab = findViewById(R.id.fab)
+        attachmentIndicator = findViewById(R.id.attachment_indicator)
         findViewById<ImageButton>(R.id.schedule_button).setOnClickListener {
             startActivity(Intent(this, ScheduledTasksActivity::class.java))
         }
@@ -87,6 +96,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<ImageButton>(R.id.screen_control_button).setOnClickListener {
             startActivity(Intent(this, ScreenControlActivity::class.java))
         }
+        findViewById<ImageButton>(R.id.plus_button).setOnClickListener { showPlusMenu(it) }
 
         // Android 13+ requires runtime consent to post notifications (used by scheduled tasks)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -105,10 +115,10 @@ class MainActivity : AppCompatActivity() {
             switchToConversation(active.id, saved)
         }
 
-        // Arm AI Chat initialization, then auto-download + load the recommended model
+        // Arm AI Chat initialization, then auto-download + load the user's active model
         lifecycleScope.launch(Dispatchers.Default) {
             engine = AiChat.getInferenceEngine(applicationContext)
-            initializeDefaultModel()
+            initializeActiveModel()
         }
 
         // Upon CTA button tapped
@@ -122,6 +132,87 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        if (::engine.isInitialized) {
+            // Pick up a model switch made from ModelsActivity while this screen was paused.
+            val nowReady = engine.state.value.isModelLoaded
+            if (nowReady != isModelReady) {
+                isModelReady = nowReady
+                userInputEt.isEnabled = nowReady
+                userActionFab.isEnabled = true
+                if (nowReady) {
+                    userInputEt.hint = "메시지를 입력하세요!"
+                    ggufTv.visibility = View.GONE
+                    userActionFab.setImageResource(R.drawable.outline_send_24)
+                }
+            }
+        }
+    }
+
+    private fun showPlusMenu(anchor: View) {
+        val menu = PopupMenu(this, anchor)
+        menu.menu.add(0, 1, 0, "파일 첨부")
+        val crawlingOn = AppPreferences.isWebCrawlingEnabled(this)
+        menu.menu.add(0, 2, 0, if (crawlingOn) "웹 크롤링 끄기 (현재 켜짐)" else "웹 크롤링 켜기 (현재 꺼짐)")
+        menu.menu.add(0, 3, 0, "모델 목록")
+        menu.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> attachmentPicker.launch(arrayOf("*/*"))
+                2 -> {
+                    AppPreferences.setWebCrawlingEnabled(this, !crawlingOn)
+                    Toast.makeText(
+                        this,
+                        if (!crawlingOn) "웹 크롤링을 켰어요" else "웹 크롤링을 껐어요",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                3 -> startActivity(Intent(this, ModelsActivity::class.java))
+            }
+            true
+        }
+        menu.show()
+    }
+
+    private val attachmentPicker = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> uri?.let { handleAttachment(it) } }
+
+    /** Reads a text-like file's content to ground the next prompt with; binary files are just
+     * noted by name since this is a text-only model. */
+    private fun handleAttachment(uri: Uri) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val name = queryFileName(uri) ?: uri.lastPathSegment ?: "파일"
+            val text = runCatching {
+                contentResolver.openInputStream(uri)?.use { input ->
+                    val bytes = input.readBytes()
+                    val decoded = String(bytes, Charsets.UTF_8)
+                    // Heuristic: if decoding produced a lot of replacement chars, treat as binary.
+                    val isLikelyText = decoded.count { it == '\uFFFD' } < decoded.length / 20
+                    if (isLikelyText) decoded.take(ATTACHMENT_MAX_CHARS) else null
+                }
+            }.getOrNull()
+
+            withContext(Dispatchers.Main) {
+                pendingAttachmentName = name
+                pendingAttachmentText = text
+                attachmentIndicator.visibility = View.VISIBLE
+                attachmentIndicator.text = if (text != null) {
+                    "📎 $name 첨부됨 (다음 메시지에 내용 포함)"
+                } else {
+                    "📎 $name 첨부됨 (텍스트로 읽을 수 없어 파일명만 참고)"
+                }
+            }
+        }
+    }
+
+    private fun queryFileName(uri: Uri): String? = runCatching {
+        contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val nameIndex = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+            if (nameIndex >= 0 && cursor.moveToFirst()) cursor.getString(nameIndex) else null
+        }
+    }.getOrNull()
 
     private val conversationPicker = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -154,33 +245,33 @@ class MainActivity : AppCompatActivity() {
     ) { /* no-op: notifications just won't show if denied */ }
 
     /**
-     * Downloads (if needed) and loads the app's recommended default model
-     * (Qwen2.5-1.5B-Instruct Q4_K_M) so the user can start chatting without
-     * picking a file first.
+     * Downloads (if needed) and loads the user's active model (see [AppPreferences],
+     * [ModelCatalog]) so chatting works without picking a file first.
      */
-    private suspend fun initializeDefaultModel() {
+    private suspend fun initializeActiveModel() {
+        val model = ModelCatalog.find(AppPreferences.getActiveModelId(this))
         withContext(Dispatchers.Main) {
             userActionFab.isEnabled = false
             userInputEt.hint = "모델 다운로드 준비 중..."
             ggufTv.visibility = android.view.View.VISIBLE
-            ggufTv.text = "기본 모델 다운로드 중..."
+            ggufTv.text = "${model.displayName} 다운로드 중..."
         }
         runCatching {
-            val modelFile = DefaultModel.ensureDownloaded(ensureModelsDirectory()) { downloaded, total ->
+            val modelFile = ModelDownloader.ensureDownloaded(ensureModelsDirectory(), model) { downloaded, total ->
                 val mb = downloaded / (1024 * 1024)
                 val label = if (total > 0) {
                     val percent = (downloaded * 100 / total).toInt()
                     val totalMb = total / (1024 * 1024)
-                    "모델 다운로드 중... $percent% (${mb}MB/${totalMb}MB)"
+                    "${model.displayName} 다운로드 중... $percent% (${mb}MB/${totalMb}MB)"
                 } else {
-                    "모델 다운로드 중... ${mb}MB"
+                    "${model.displayName} 다운로드 중... ${mb}MB"
                 }
                 lifecycleScope.launch(Dispatchers.Main) {
                     userInputEt.hint = label
                     ggufTv.text = label
                 }
             }
-            loadModel(DefaultModel.FILENAME, modelFile)
+            loadModel(model.filename, modelFile)
         }.onSuccess {
             withContext(Dispatchers.Main) {
                 isModelReady = true
@@ -191,10 +282,10 @@ class MainActivity : AppCompatActivity() {
                 userActionFab.isEnabled = true
             }
         }.onFailure { e ->
-            Log.e(TAG, "Default model init failed", e)
+            Log.e(TAG, "Active model init failed", e)
             withContext(Dispatchers.Main) {
                 ggufTv.visibility = android.view.View.VISIBLE
-                ggufTv.text = "기본 모델 다운로드 실패: ${e.message}\n직접 gguf 파일을 선택해 주세요."
+                ggufTv.text = "${model.displayName} 다운로드 실패: ${e.message}\n직접 gguf 파일을 선택해 주세요."
                 userInputEt.hint = "gguf 파일을 선택해 주세요"
                 userActionFab.isEnabled = true
             }
@@ -293,6 +384,11 @@ class MainActivity : AppCompatActivity() {
                 userInputEt.isEnabled = false
                 userActionFab.isEnabled = false
                 val conversationIdAtSend = currentConversationId
+                val attachmentNameAtSend = pendingAttachmentName
+                val attachmentTextAtSend = pendingAttachmentText
+                pendingAttachmentName = null
+                pendingAttachmentText = null
+                attachmentIndicator.visibility = View.GONE
 
                 // Update message states
                 messages.add(Message(UUID.randomUUID().toString(), userMsg, true))
@@ -313,19 +409,23 @@ class MainActivity : AppCompatActivity() {
                         return@launch
                     }
 
-                    val prompt = when {
+                    var prompt = when {
                         screenAction is ScreenIntent.Action.Read -> {
                             val dump = AiAccessibilityService.instance?.dumpScreenText()
                                 ?: "(접근성 서비스가 꺼져 있어서 화면을 읽을 수 없음)"
                             WebInfo.buildAugmentedPrompt(userMsg, dump)
                         }
-                        else -> when (val intent = WebInfo.detectIntent(userMsg)) {
+                        AppPreferences.isWebCrawlingEnabled(this@MainActivity) -> when (val intent = WebInfo.detectIntent(userMsg)) {
                             is WebInfo.Intent.Weather ->
                                 WebInfo.buildAugmentedPrompt(userMsg, WebInfo.fetchWeather(intent.location))
                             is WebInfo.Intent.Search ->
                                 WebInfo.buildAugmentedPrompt(userMsg, WebInfo.fetchSearch(intent.query))
                             null -> userMsg
                         }
+                        else -> userMsg
+                    }
+                    if (attachmentTextAtSend != null) {
+                        prompt = "다음은 첨부 파일 '$attachmentNameAtSend'의 내용이야:\n$attachmentTextAtSend\n\n$prompt"
                     }
                     engine.sendUserPrompt(prompt)
                         .onCompletion {
@@ -420,6 +520,7 @@ class MainActivity : AppCompatActivity() {
 
         private const val DIRECTORY_MODELS = "models"
         private const val FILE_EXTENSION_GGUF = ".gguf"
+        private const val ATTACHMENT_MAX_CHARS = 6000
 
         private const val BENCH_PROMPT_PROCESSING_TOKENS = 512
         private const val BENCH_TOKEN_GENERATION_TOKENS = 128
