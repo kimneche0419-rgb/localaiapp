@@ -123,7 +123,8 @@ class MainActivity : AppCompatActivity() {
         withContext(Dispatchers.Main) {
             userActionFab.isEnabled = false
             userInputEt.hint = "모델 다운로드 준비 중..."
-            ggufTv.text = "기본 모델(${DefaultModel.FILENAME}) 다운로드 중..."
+            ggufTv.visibility = android.view.View.VISIBLE
+            ggufTv.text = "기본 모델 다운로드 중..."
         }
         runCatching {
             val modelFile = DefaultModel.ensureDownloaded(ensureModelsDirectory()) { downloaded, total ->
@@ -144,7 +145,7 @@ class MainActivity : AppCompatActivity() {
         }.onSuccess {
             withContext(Dispatchers.Main) {
                 isModelReady = true
-                ggufTv.text = "모델 준비됨: ${DefaultModel.FILENAME}"
+                ggufTv.visibility = android.view.View.GONE // status no longer needed, give chat the space back
                 userInputEt.hint = "메시지를 입력하세요!"
                 userInputEt.isEnabled = true
                 userActionFab.setImageResource(R.drawable.outline_send_24)
@@ -153,6 +154,7 @@ class MainActivity : AppCompatActivity() {
         }.onFailure { e ->
             Log.e(TAG, "Default model init failed", e)
             withContext(Dispatchers.Main) {
+                ggufTv.visibility = android.view.View.VISIBLE
                 ggufTv.text = "기본 모델 다운로드 실패: ${e.message}\n직접 gguf 파일을 선택해 주세요."
                 userInputEt.hint = "gguf 파일을 선택해 주세요"
                 userActionFab.isEnabled = true
@@ -171,9 +173,9 @@ class MainActivity : AppCompatActivity() {
      * Handles the file Uri from [getContent] result
      */
     private fun handleSelectedModel(uri: Uri) {
-        // Update UI states
         userActionFab.isEnabled = false
         userInputEt.hint = "Parsing GGUF..."
+        ggufTv.visibility = android.view.View.VISIBLE
         ggufTv.text = "Parsing metadata from selected file \n$uri"
 
         lifecycleScope.launch(Dispatchers.IO) {
