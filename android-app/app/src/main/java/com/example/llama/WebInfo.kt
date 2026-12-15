@@ -60,7 +60,14 @@ object WebInfo {
             .getOrDefault("날씨 정보를 가져오지 못했습니다.")
     }
 
-    /** DuckDuckGo Instant Answer API: no key, JSON, works best for factual/wiki queries. */
+    /**
+     * General knowledge lookup. DuckDuckGo's Instant Answer API only has data for a curated set
+     * of encyclopedia/definition-style topics -- it returns completely empty for most colloquial
+     * queries (e.g. "강남역 맛집"), which used to surface as a silent "couldn't find it". So this
+     * falls back to a Korean Wikipedia search + summary (also no API key, much broader coverage)
+     * before giving up, and the final failure message is honest about what kind of question this
+     * can and can't answer (no map/business/live-price data is available without a paid API key).
+     */
     suspend fun fetchSearch(query: String): String = withContext(Dispatchers.IO) {
         runCatching {
             if (query.isBlank()) return@runCatching "검색어가 비어 있습니다."
@@ -76,10 +83,32 @@ object WebInfo {
                 val text = related!!.optJSONObject(i)?.optString("Text")
                 if (!text.isNullOrBlank()) return@runCatching text
             }
-            "검색 결과를 찾지 못했습니다: \"$query\""
+
+            fetchWikipediaSummary(query)
+                ?: "검색 결과를 찾지 못했습니다: \"$query\" " +
+                    "(이 기능은 백과사전형 일반 상식 질문에 적합해요. 맛집·가게·실시간 가격처럼 " +
+                    "지도나 실시간 데이터가 필요한 질문은 API 키 없이는 찾기 어려워요.)"
         }.onFailure { Log.w(TAG, "fetchSearch failed", it) }
             .getOrDefault("정보를 가져오지 못했습니다.")
     }
+
+    /** Korean Wikipedia: find the best-matching article title, then fetch its plain-text summary. */
+    private fun fetchWikipediaSummary(query: String): String? = runCatching {
+        val q = URLEncoder.encode(query, "UTF-8")
+        val searchUrl = URL("https://ko.wikipedia.org/w/api.php?action=query&list=search&srsearch=$q&format=json&srlimit=1")
+        val searchBody = get(searchUrl, userAgent = "Mozilla/5.0")
+        val title = JSONObject(searchBody)
+            .optJSONObject("query")
+            ?.optJSONArray("search")
+            ?.optJSONObject(0)
+            ?.optString("title")
+        if (title.isNullOrBlank()) return@runCatching null
+
+        val titleEnc = URLEncoder.encode(title, "UTF-8")
+        val summaryUrl = URL("https://ko.wikipedia.org/api/rest_v1/page/summary/$titleEnc")
+        val extract = JSONObject(get(summaryUrl, userAgent = "Mozilla/5.0")).optString("extract")
+        extract.ifBlank { null }
+    }.onFailure { Log.w(TAG, "fetchWikipediaSummary failed", it) }.getOrNull()
 
     private fun get(url: URL, userAgent: String): String {
         val conn = url.openConnection() as HttpURLConnection

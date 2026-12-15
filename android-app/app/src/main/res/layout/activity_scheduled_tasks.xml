@@ -13,12 +13,29 @@
         android:orientation="vertical"
         tools:context=".schedule.ScheduledTasksActivity">
 
-        <TextView
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:padding="16dp"
-            android:text="예약 작업"
-            style="@style/TextAppearance.MaterialComponents.Headline6" />
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingHorizontal="16dp">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:padding="16dp"
+                android:text="예약 작업"
+                style="@style/TextAppearance.MaterialComponents.Headline6" />
+
+            <Button
+                android:id="@+id/test_now_button"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="지금 테스트" />
+
+        </LinearLayout>
 
         <LinearLayout
             android:id="@+id/permission_banner"
@@ -44,6 +61,60 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:text="권한 설정으로 이동" />
+
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/notification_banner"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:background="#FFF3CD"
+            android:padding="12dp"
+            android:layout_marginHorizontal="12dp"
+            android:layout_marginBottom="8dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="알림 권한이 꺼져 있어요. 예약 작업이 실행돼도 결과 알림이 뜨지 않아요."
+                android:textColor="#664D03"
+                style="@style/TextAppearance.MaterialComponents.Body2" />
+
+            <Button
+                android:id="@+id/notification_fix_button"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="알림 권한 설정으로 이동" />
+
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/battery_banner"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:background="#FFF3CD"
+            android:padding="12dp"
+            android:layout_marginHorizontal="12dp"
+            android:layout_marginBottom="8dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="배터리 최적화가 이 앱을 제한하고 있어요. 일부 기기(삼성 등)는 이 상태에서 예약 작업을 강제 종료해요."
+                android:textColor="#664D03"
+                style="@style/TextAppearance.MaterialComponents.Body2" />
+
+            <Button
+                android:id="@+id/battery_fix_button"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="배터리 최적화 제외하기" />
 
         </LinearLayout>
 

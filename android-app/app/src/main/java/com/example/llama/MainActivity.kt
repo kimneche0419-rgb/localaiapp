@@ -35,6 +35,7 @@ import com.example.llama.screen.ScreenIntent
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -426,6 +427,18 @@ class MainActivity : AppCompatActivity() {
 
                 generationJob = lifecycleScope.launch(Dispatchers.Default) {
                     val screenAction = ScreenIntent.detect(userMsg)
+                    if (screenAction != null) {
+                        // AiChat itself is the foreground app right now (the user just tapped
+                        // send in it), so the accessibility service would otherwise read/tap/type
+                        // on AiChat's own UI instead of whatever app the user actually means.
+                        // Give them a few seconds to switch to the target app first.
+                        for (secondsLeft in SCREEN_ACTION_DELAY_SECONDS downTo 1) {
+                            withContext(Dispatchers.Main) {
+                                replaceLastAssistantMessage("⏳ ${secondsLeft}초 안에 원하는 화면으로 전환해 주세요...")
+                            }
+                            delay(1000)
+                        }
+                    }
                     if (screenAction is ScreenIntent.Action.Tap || screenAction is ScreenIntent.Action.Type) {
                         val confirmation = performScreenAction(screenAction)
                         withContext(Dispatchers.Main) {
@@ -550,6 +563,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private val TAG = MainActivity::class.java.simpleName
 
+        private const val SCREEN_ACTION_DELAY_SECONDS = 3
         private const val DIRECTORY_MODELS = "models"
         private const val FILE_EXTENSION_GGUF = ".gguf"
         private const val ATTACHMENT_MAX_CHARS = 6000

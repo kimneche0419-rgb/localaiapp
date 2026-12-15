@@ -6,12 +6,15 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
 import android.widget.CheckBox
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -21,12 +24,16 @@ import com.google.android.material.textfield.TextInputEditText
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
-/** Lists, adds, enables/disables and deletes [ScheduledTask]s. */
+/** Lists, adds, enables/disables and deletes [ScheduledTask]s. Also surfaces the three
+ * permission/power gaps that silently stop scheduled tasks from running or notifying:
+ * exact-alarm, notification, and battery-optimization exemption. */
 class ScheduledTasksActivity : AppCompatActivity() {
 
     private lateinit var tasksRv: RecyclerView
     private lateinit var emptyHint: TextView
-    private lateinit var permissionBanner: View
+    private lateinit var alarmBanner: View
+    private lateinit var notificationBanner: View
+    private lateinit var batteryBanner: View
     private val tasks = mutableListOf<ScheduledTask>()
     private lateinit var adapter: ScheduledTaskAdapter
 
@@ -36,26 +43,40 @@ class ScheduledTasksActivity : AppCompatActivity() {
 
         tasksRv = findViewById(R.id.tasks)
         emptyHint = findViewById(R.id.empty_hint)
-        permissionBanner = findViewById(R.id.permission_banner)
+        alarmBanner = findViewById(R.id.permission_banner)
+        notificationBanner = findViewById(R.id.notification_banner)
+        batteryBanner = findViewById(R.id.battery_banner)
         tasksRv.layoutManager = LinearLayoutManager(this)
         adapter = ScheduledTaskAdapter(tasks, ::handleToggle, ::handleDelete)
         tasksRv.adapter = adapter
 
         findViewById<FloatingActionButton>(R.id.fab_add).setOnClickListener { showAddTaskFlow() }
         findViewById<View>(R.id.permission_fix_button).setOnClickListener { openExactAlarmSettings() }
+        findViewById<View>(R.id.notification_fix_button).setOnClickListener { openNotificationSettings() }
+        findViewById<View>(R.id.battery_fix_button).setOnClickListener { openBatteryOptimizationSettings() }
+        findViewById<View>(R.id.test_now_button).setOnClickListener { testNow() }
 
         loadTasks()
     }
 
     override fun onResume() {
         super.onResume()
-        updatePermissionBanner()
+        updatePermissionBanners()
     }
 
-    private fun updatePermissionBanner() {
-        val needsPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+    private fun updatePermissionBanners() {
+        val needsExactAlarm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             !(getSystemService(AlarmManager::class.java)).canScheduleExactAlarms()
-        permissionBanner.visibility = if (needsPermission) View.VISIBLE else View.GONE
+        alarmBanner.visibility = if (needsExactAlarm) View.VISIBLE else View.GONE
+
+        val needsNotification = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        notificationBanner.visibility = if (needsNotification) View.VISIBLE else View.GONE
+
+        val powerManager = getSystemService(PowerManager::class.java)
+        val needsBatteryExemption = !powerManager.isIgnoringBatteryOptimizations(packageName)
+        batteryBanner.visibility = if (needsBatteryExemption) View.VISIBLE else View.GONE
     }
 
     private fun openExactAlarmSettings() {
@@ -66,13 +87,45 @@ class ScheduledTasksActivity : AppCompatActivity() {
         }
     }
 
+    private fun openNotificationSettings() {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+        }
+        startActivity(intent)
+    }
+
+    private fun openBatteryOptimizationSettings() {
+        startActivity(
+            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+        )
+    }
+
+    /** Runs the first scheduled task right now, bypassing AlarmManager entirely, so the user can
+     * verify the inference + notification pipeline works without waiting for (or being blocked
+     * by) alarm timing/permissions. */
+    private fun testNow() {
+        val task = tasks.firstOrNull()
+        if (task == null) {
+            Toast.makeText(this, "먼저 ➕로 예약 작업을 하나 추가해 주세요", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val serviceIntent = Intent(this, ScheduledTaskService::class.java).apply {
+            putExtra(AlarmReceiver.EXTRA_TASK_ID, task.id)
+        }
+        ContextCompat.startForegroundService(this, serviceIntent)
+        Toast.makeText(this, "'${task.prompt}' 지금 실행할게요. 잠시 후 알림을 확인하세요.", Toast.LENGTH_SHORT).show()
+    }
+
     private fun loadTasks() {
         lifecycleScope.launch {
             val loaded = ScheduledTaskStore.load(this@ScheduledTasksActivity)
             tasks.clear()
             tasks.addAll(loaded.sortedBy { it.hour * 60 + it.minute })
             adapter.notifyDataSetChanged()
-            emptyHint.visibility = if (tasks.isEmpty()) android.view.View.VISIBLE else android.view.View.GONE
+            emptyHint.visibility = if (tasks.isEmpty()) View.VISIBLE else View.GONE
         }
     }
 
@@ -97,7 +150,7 @@ class ScheduledTasksActivity : AppCompatActivity() {
         }
         tasks.removeAll { it.id == task.id }
         adapter.notifyDataSetChanged()
-        emptyHint.visibility = if (tasks.isEmpty()) android.view.View.VISIBLE else android.view.View.GONE
+        emptyHint.visibility = if (tasks.isEmpty()) View.VISIBLE else View.GONE
     }
 
     private fun showAddTaskFlow() {
@@ -137,7 +190,7 @@ class ScheduledTasksActivity : AppCompatActivity() {
                 tasks.add(task)
                 tasks.sortBy { it.hour * 60 + it.minute }
                 adapter.notifyDataSetChanged()
-                emptyHint.visibility = android.view.View.GONE
+                emptyHint.visibility = View.GONE
             }
             .setNegativeButton("취소", null)
             .show()
