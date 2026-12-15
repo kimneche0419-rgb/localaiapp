@@ -29,13 +29,12 @@ import com.arm.aichat.gguf.GgufMetadataReader
 import com.arm.aichat.isModelLoaded
 import com.example.llama.schedule.AlarmScheduler
 import com.example.llama.schedule.ScheduledTasksActivity
-import com.example.llama.screen.AiAccessibilityService
+import com.example.llama.screen.ScreenActionService
 import com.example.llama.screen.ScreenControlActivity
 import com.example.llama.screen.ScreenIntent
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -408,54 +407,64 @@ class MainActivity : AppCompatActivity() {
         userInputEt.text.toString().also { userMsg ->
             if (userMsg.isEmpty()) {
                 Toast.makeText(this, "Input message is empty!", Toast.LENGTH_SHORT).show()
-            } else {
+                return@also
+            }
+
+            val screenAction = ScreenIntent.detect(userMsg)
+            if (screenAction != null) {
+                // Routed entirely through ScreenActionService, *not* this Activity's coroutine:
+                // the whole point of the countdown below is for the user to leave AiChat, and once
+                // they do, AiChat has no visible Activity and no foreground service, so Android can
+                // starve a plain lifecycleScope coroutine of CPU indefinitely (confirmed via thread
+                // dump -- it parks with zero runnable work on every dispatcher thread and never
+                // completes, even for actions that never call the model). The service gets the same
+                // elevated scheduling priority ScheduledTaskService already relies on for this.
                 userInputEt.text = null
-                userInputEt.isEnabled = false
-                userActionFab.isEnabled = false
-                val conversationIdAtSend = currentConversationId
-                val attachmentNameAtSend = pendingAttachmentName
-                val attachmentTextAtSend = pendingAttachmentText
-                pendingAttachmentName = null
-                pendingAttachmentText = null
-                attachmentIndicator.visibility = View.GONE
+                val actionType = when (screenAction) {
+                    is ScreenIntent.Action.Tap -> ScreenActionService.ACTION_TAP
+                    is ScreenIntent.Action.Type -> ScreenActionService.ACTION_TYPE
+                    ScreenIntent.Action.Read -> ScreenActionService.ACTION_READ
+                }
+                val payload = when (screenAction) {
+                    is ScreenIntent.Action.Tap -> screenAction.target
+                    is ScreenIntent.Action.Type -> screenAction.text
+                    ScreenIntent.Action.Read -> userMsg
+                }
+                Toast.makeText(
+                    this,
+                    "⏳ ${SCREEN_ACTION_DELAY_SECONDS}초 안에 원하는 화면으로 전환해 주세요. 완료되면 알림으로 알려드릴게요.",
+                    Toast.LENGTH_LONG
+                ).show()
+                // Start the service immediately (it owns the countdown delay internally, via its
+                // own foreground-prioritized coroutine) rather than delaying here first: a delay
+                // on this Activity-scoped coroutine would hit the exact same starvation risk this
+                // whole redesign exists to avoid, right as the user switches away.
+                val intent = Intent(this@MainActivity, ScreenActionService::class.java).apply {
+                    putExtra(ScreenActionService.EXTRA_ACTION_TYPE, actionType)
+                    putExtra(ScreenActionService.EXTRA_PAYLOAD, payload)
+                }
+                ContextCompat.startForegroundService(this@MainActivity, intent)
+                return@also
+            }
 
-                // Update message states
-                messages.add(Message(UUID.randomUUID().toString(), userMsg, true))
-                lastAssistantMsg.clear()
-                messages.add(Message(UUID.randomUUID().toString(), lastAssistantMsg.toString(), false))
-                lifecycleScope.launch(Dispatchers.IO) { ConversationStore.saveMessages(applicationContext, conversationIdAtSend, messages) }
+            userInputEt.text = null
+            userInputEt.isEnabled = false
+            userActionFab.isEnabled = false
+            val conversationIdAtSend = currentConversationId
+            val attachmentNameAtSend = pendingAttachmentName
+            val attachmentTextAtSend = pendingAttachmentText
+            pendingAttachmentName = null
+            pendingAttachmentText = null
+            attachmentIndicator.visibility = View.GONE
 
-                generationJob = lifecycleScope.launch(Dispatchers.Default) {
-                    val screenAction = ScreenIntent.detect(userMsg)
-                    if (screenAction != null) {
-                        // AiChat itself is the foreground app right now (the user just tapped
-                        // send in it), so the accessibility service would otherwise read/tap/type
-                        // on AiChat's own UI instead of whatever app the user actually means.
-                        // Give them a few seconds to switch to the target app first.
-                        for (secondsLeft in SCREEN_ACTION_DELAY_SECONDS downTo 1) {
-                            withContext(Dispatchers.Main) {
-                                replaceLastAssistantMessage("⏳ ${secondsLeft}초 안에 원하는 화면으로 전환해 주세요...")
-                            }
-                            delay(1000)
-                        }
-                    }
-                    if (screenAction is ScreenIntent.Action.Tap || screenAction is ScreenIntent.Action.Type) {
-                        val confirmation = performScreenAction(screenAction)
-                        withContext(Dispatchers.Main) {
-                            replaceLastAssistantMessage(confirmation)
-                            userInputEt.isEnabled = true
-                            userActionFab.isEnabled = true
-                        }
-                        ConversationStore.saveMessages(applicationContext, conversationIdAtSend, messages)
-                        return@launch
-                    }
+            // Update message states
+            messages.add(Message(UUID.randomUUID().toString(), userMsg, true))
+            lastAssistantMsg.clear()
+            messages.add(Message(UUID.randomUUID().toString(), lastAssistantMsg.toString(), false))
+            lifecycleScope.launch(Dispatchers.IO) { ConversationStore.saveMessages(applicationContext, conversationIdAtSend, messages) }
 
+            generationJob = lifecycleScope.launch(Dispatchers.Default) {
                     var prompt = when {
-                        screenAction is ScreenIntent.Action.Read -> {
-                            val dump = AiAccessibilityService.instance?.dumpScreenText()
-                                ?: "(접근성 서비스가 꺼져 있어서 화면을 읽을 수 없음)"
-                            WebInfo.buildAugmentedPrompt(userMsg, dump)
-                        }
                         AppPreferences.isWebCrawlingEnabled(this@MainActivity) -> when (val intent = WebInfo.detectIntent(userMsg)) {
                             is WebInfo.Intent.Weather ->
                                 WebInfo.buildAugmentedPrompt(userMsg, WebInfo.fetchWeather(intent.location))
@@ -494,29 +503,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-    }
-
-    /** Performs a tap/type screen command directly (no model call) and returns a confirmation message. */
-    private fun performScreenAction(action: ScreenIntent.Action): String {
-        val service = AiAccessibilityService.instance
-            ?: return "접근성 서비스가 꺼져 있어서 화면을 조작할 수 없어요. 상단 화면 제어 아이콘에서 켜주세요."
-        return when (action) {
-            is ScreenIntent.Action.Tap ->
-                if (service.tapOnText(action.target)) "'${action.target}' 눌렀어요."
-                else "'${action.target}'를 화면에서 찾지 못했어요."
-            is ScreenIntent.Action.Type ->
-                if (service.typeText(action.text)) "'${action.text}' 입력했어요."
-                else "포커스된 입력칸을 찾지 못했어요. 먼저 입력칸을 탭해 주세요."
-            ScreenIntent.Action.Read -> "" // handled via the model path, not here
-        }
-    }
-
-    private fun replaceLastAssistantMessage(content: String) {
-        val messageCount = messages.size
-        check(messageCount > 0 && !messages[messageCount - 1].isUser)
-        messages.removeAt(messageCount - 1).copy(content = content).let { messages.add(it) }
-        messageAdapter.notifyItemChanged(messages.size - 1)
-    }
 
     /**
      * Run a benchmark with the model file

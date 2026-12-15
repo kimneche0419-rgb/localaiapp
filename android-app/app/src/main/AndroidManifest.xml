@@ -70,6 +70,11 @@
             android:foregroundServiceType="dataSync" />
 
         <service
+            android:name=".screen.ScreenActionService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
             android:name=".screen.AiAccessibilityService"
             android:exported="true"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
