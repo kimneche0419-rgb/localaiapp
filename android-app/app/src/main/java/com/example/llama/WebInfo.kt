@@ -51,27 +51,40 @@ object WebInfo {
     }
 
     private val trailingParticles = listOf("를", "을", "은", "는", "이", "가", "의")
+    private val intentKeywords = (weatherKeywords + newsKeywords + searchKeywords)
+        .sortedByDescending { it.length } // longer matches first, e.g. "날씨" before any 1-char overlap
 
     private fun extractSubject(message: String): String =
         message.split(Regex("\\s+"))
-            .map { word -> stripTrailingParticleIfStopword(word) }
-            .filterNot { word -> stopWords.any { word.equals(it, ignoreCase = true) } }
+            .map { word -> stripIntentKeywordSubstrings(word) }
+            .map { word -> stripTrailingParticle(word) }
+            .filterNot { word -> word.isBlank() || stopWords.any { word.equals(it, ignoreCase = true) } }
             .joinToString(" ")
             .trim()
 
     /**
-     * Korean object/topic particles attach directly to the word ("뉴스를", not "뉴스 를"), so a
-     * plain whole-word stopword match never catches them, leaking words like "를" into search
-     * topics (e.g. "뉴스를 찾아줘" -> topic "뉴스를"). Only strips the particle when doing so
-     * reveals a known stopword underneath, so real words ending in these syllables for other
-     * reasons (e.g. "원하는") are left untouched.
+     * Removes any embedded intent-trigger keyword from within a token, not just whole-word
+     * matches. Korean compound words attach without a space ("ai뉴스를" is one token, not
+     * "ai" + "뉴스" + "를"), so a plain whole-word stopword filter never catches the "뉴스" part
+     * and it leaks into the search topic verbatim, producing a useless literal-string query.
      */
-    private fun stripTrailingParticleIfStopword(word: String): String {
+    private fun stripIntentKeywordSubstrings(word: String): String {
+        var result = word
+        for (keyword in intentKeywords) {
+            result = result.replace(keyword, "", ignoreCase = true)
+        }
+        return result
+    }
+
+    /**
+     * Strips one trailing Korean object/topic particle syllable ("코드를" -> "코드", "ai를" -> "ai").
+     * Applied unconditionally after intent-keyword removal above, since a search topic that's one
+     * syllable short is still a fine query (search engines tolerate it fine), while leaving a bare
+     * leftover particle like "를" in the topic is not.
+     */
+    private fun stripTrailingParticle(word: String): String {
         for (particle in trailingParticles) {
-            if (word.length > particle.length && word.endsWith(particle)) {
-                val stripped = word.removeSuffix(particle)
-                if (stopWords.any { stripped.equals(it, ignoreCase = true) }) return stripped
-            }
+            if (word.length > particle.length && word.endsWith(particle)) return word.removeSuffix(particle)
         }
         return word
     }
