@@ -61,6 +61,8 @@ class ScheduledTaskService : Service() {
         val prompt = when (val intent = WebInfo.detectIntent(task.prompt)) {
             is WebInfo.Intent.Weather ->
                 WebInfo.buildAugmentedPrompt(task.prompt, WebInfo.fetchWeather(intent.location))
+            is WebInfo.Intent.News ->
+                WebInfo.buildAugmentedPrompt(task.prompt, WebInfo.fetchNews(intent.topic))
             is WebInfo.Intent.Search ->
                 WebInfo.buildAugmentedPrompt(task.prompt, WebInfo.fetchSearch(intent.query))
             null -> task.prompt

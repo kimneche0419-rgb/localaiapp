@@ -1,5 +1,6 @@
 package com.example.llama
 
+import android.text.Html
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -22,16 +23,20 @@ object WebInfo {
     private const val TIMEOUT_MS = 6000
 
     private val weatherKeywords = listOf("날씨", "weather", "기온", "온도")
+    private val newsKeywords = listOf("뉴스", "news", "기사", "속보")
     private val searchKeywords = listOf("검색", "찾아줘", "알려줘", "search", "구글", "크롤링", "crawl")
     private val stopWords = listOf(
-        "날씨", "weather", "기온", "온도", "검색", "찾아줘", "알려줘", "search", "구글", "크롤링", "crawl",
-        "어때", "어떄", "오늘", "현재", "지금", "좀", "알려", "줘", "해줘", "주세요", "은", "는", "이", "가",
-        "의", "을", "를", "how's", "the", "is", "in", "what", "about", "tell", "me", "today", "?"
+        "날씨", "weather", "기온", "온도", "뉴스", "news", "기사", "속보",
+        "검색", "찾아줘", "알려줘", "search", "구글", "크롤링", "crawl",
+        "관련", "어때", "어떄", "오늘", "오늘자", "현재", "지금", "좀", "알려", "줘", "해줘", "주세요",
+        "은", "는", "이", "가", "의", "을", "를",
+        "how's", "the", "is", "in", "what", "about", "tell", "me", "today", "?"
     )
 
     /** What the user is asking for, derived from a chat message. */
     sealed class Intent {
         data class Weather(val location: String) : Intent()
+        data class News(val topic: String) : Intent()
         data class Search(val query: String) : Intent()
     }
 
@@ -39,16 +44,37 @@ object WebInfo {
         val lower = message.lowercase()
         return when {
             weatherKeywords.any { lower.contains(it) } -> Intent.Weather(extractSubject(message))
+            newsKeywords.any { lower.contains(it) } -> Intent.News(extractSubject(message))
             searchKeywords.any { lower.contains(it) } -> Intent.Search(extractSubject(message))
             else -> null
         }
     }
 
+    private val trailingParticles = listOf("를", "을", "은", "는", "이", "가", "의")
+
     private fun extractSubject(message: String): String =
         message.split(Regex("\\s+"))
+            .map { word -> stripTrailingParticleIfStopword(word) }
             .filterNot { word -> stopWords.any { word.equals(it, ignoreCase = true) } }
             .joinToString(" ")
             .trim()
+
+    /**
+     * Korean object/topic particles attach directly to the word ("뉴스를", not "뉴스 를"), so a
+     * plain whole-word stopword match never catches them, leaking words like "를" into search
+     * topics (e.g. "뉴스를 찾아줘" -> topic "뉴스를"). Only strips the particle when doing so
+     * reveals a known stopword underneath, so real words ending in these syllables for other
+     * reasons (e.g. "원하는") are left untouched.
+     */
+    private fun stripTrailingParticleIfStopword(word: String): String {
+        for (particle in trailingParticles) {
+            if (word.length > particle.length && word.endsWith(particle)) {
+                val stripped = word.removeSuffix(particle)
+                if (stopWords.any { stripped.equals(it, ignoreCase = true) }) return stripped
+            }
+        }
+        return word
+    }
 
     /** Plain-text weather via wttr.in; empty [location] lets it geolocate by IP. */
     suspend fun fetchWeather(location: String): String = withContext(Dispatchers.IO) {
@@ -58,6 +84,37 @@ object WebInfo {
             get(url, userAgent = "curl/8.0") // wttr.in serves plain text only to curl-like UAs
         }.onFailure { Log.w(TAG, "fetchWeather failed", it) }
             .getOrDefault("날씨 정보를 가져오지 못했습니다.")
+    }
+
+    /**
+     * Current news headlines via Google News RSS (no API key, no screen-scraping of search
+     * result pages). News queries used to fall through to [fetchSearch] -> Wikipedia, which is an
+     * encyclopedia and kept returning the same generic "연합뉴스" (Yonhap News Agency) definition
+     * article for any "뉴스" query regardless of topic. This fetches real, query-relevant,
+     * same-day headlines instead; a blank [topic] returns Google's current top headlines for KR.
+     */
+    suspend fun fetchNews(topic: String): String = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = if (topic.isBlank()) {
+                URL("https://news.google.com/rss?hl=ko&gl=KR&ceid=KR:ko")
+            } else {
+                val q = URLEncoder.encode(topic, "UTF-8")
+                URL("https://news.google.com/rss/search?q=$q&hl=ko&gl=KR&ceid=KR:ko")
+            }
+            val body = get(url, userAgent = "Mozilla/5.0")
+            val titles = Regex("<title>(.*?)</title>")
+                .findAll(body)
+                .map { Html.fromHtml(it.groupValues[1], Html.FROM_HTML_MODE_LEGACY).toString() }
+                .drop(2) // first two <title> entries are the feed's own title, not articles
+                .take(5)
+                .toList()
+            if (titles.isEmpty()) {
+                "\"$topic\" 관련 뉴스를 찾지 못했습니다."
+            } else {
+                titles.mapIndexed { i, t -> "${i + 1}. $t" }.joinToString("\n")
+            }
+        }.onFailure { Log.w(TAG, "fetchNews failed", it) }
+            .getOrDefault("뉴스를 가져오지 못했습니다.")
     }
 
     /**

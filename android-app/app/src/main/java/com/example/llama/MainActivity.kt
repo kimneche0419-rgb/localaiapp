@@ -468,6 +468,8 @@ class MainActivity : AppCompatActivity() {
                         AppPreferences.isWebCrawlingEnabled(this@MainActivity) -> when (val intent = WebInfo.detectIntent(userMsg)) {
                             is WebInfo.Intent.Weather ->
                                 WebInfo.buildAugmentedPrompt(userMsg, WebInfo.fetchWeather(intent.location))
+                            is WebInfo.Intent.News ->
+                                WebInfo.buildAugmentedPrompt(userMsg, WebInfo.fetchNews(intent.topic))
                             is WebInfo.Intent.Search ->
                                 WebInfo.buildAugmentedPrompt(userMsg, WebInfo.fetchSearch(intent.query))
                             null -> userMsg
