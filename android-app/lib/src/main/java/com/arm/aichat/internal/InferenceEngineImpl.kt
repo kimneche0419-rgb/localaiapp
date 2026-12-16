@@ -62,15 +62,23 @@ internal class InferenceEngineImpl private constructor(
          */
         internal fun getInstance(context: Context) =
             instance ?: synchronized(this) {
-                val nativeLibDir = context.applicationInfo.nativeLibraryDir
-                require(nativeLibDir.isNotBlank()) { "Expected a valid native library path!" }
+                // The classic double-checked-locking pattern needs this inner recheck: without
+                // it, two threads that both observe `instance == null` before either acquires the
+                // lock (plausible here -- a scheduled task's background EngineProvider call can
+                // race the UI thread's own first call at around app cold-start) would each build
+                // and install their own InferenceEngineImpl once they get the lock in turn, the
+                // second silently discarding the first's native resources/loaded model.
+                instance ?: run {
+                    val nativeLibDir = context.applicationInfo.nativeLibraryDir
+                    require(nativeLibDir.isNotBlank()) { "Expected a valid native library path!" }
 
-                try {
-                    Log.i(TAG, "Instantiating InferenceEngineImpl,,,")
-                    InferenceEngineImpl(nativeLibDir).also { instance = it }
-                } catch (e: UnsatisfiedLinkError) {
-                    Log.e(TAG, "Failed to load native library from $nativeLibDir", e)
-                    throw e
+                    try {
+                        Log.i(TAG, "Instantiating InferenceEngineImpl,,,")
+                        InferenceEngineImpl(nativeLibDir).also { instance = it }
+                    } catch (e: UnsatisfiedLinkError) {
+                        Log.e(TAG, "Failed to load native library from $nativeLibDir", e)
+                        throw e
+                    }
                 }
             }
     }
@@ -159,14 +167,20 @@ internal class InferenceEngineImpl private constructor(
             }
 
             try {
-                // Switching models (ModelReady -> new model) needs the previous one unloaded
+                // Switching models (ModelReady -> new model) needs any previous one unloaded
                 // first, same as cleanUp()'s ModelReady branch -- this is what lets callers like
                 // ModelsActivity.switchTo() just call loadModel() directly instead of always
                 // having to remember cleanUp() first, which nothing in the app actually did.
-                if (previousState is InferenceEngine.State.ModelReady) {
-                    Log.i(TAG, "Unloading previous model before loading a new one...")
-                    unload()
-                }
+                // Called unconditionally (not just from ModelReady): retrying from Error can also
+                // have a native model resident -- e.g. prepare() failing after load() succeeded,
+                // or an Error raised later during generation -- and native load()/prepare() both
+                // overwrite g_model/g_context without freeing a prior one, so skipping unload()
+                // here would leak the previous model's full weights on every failed retry. This
+                // is safe to call even when nothing was ever loaded: unload()'s llama_free /
+                // llama_model_free / common_sampler_free are all null-safe (delete-on-nullptr /
+                // explicit null check).
+                Log.i(TAG, "Unloading any previous model before loading...")
+                unload()
 
                 Log.i(TAG, "Checking access to model file... \n$pathToModel")
                 File(pathToModel).let {

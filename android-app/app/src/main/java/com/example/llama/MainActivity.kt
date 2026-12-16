@@ -479,7 +479,16 @@ class MainActivity : AppCompatActivity() {
             // send and first token (scroll, rotation, predictive item animations).
             messageAdapter.notifyItemRangeInserted(messages.size - 2, 2)
             messagesRv.scrollToPosition(messages.size - 1)
-            lifecycleScope.launch(Dispatchers.IO) { ConversationStore.saveMessages(applicationContext, conversationIdAtSend, messages) }
+            // Snapshot now (synchronously, before any suspension point) rather than passing the
+            // live `messages` reference into the IO coroutine: switchToConversation() clears and
+            // repopulates that same shared list on the Main thread, and if the user switches
+            // conversations before this launch actually runs, saving the live list would write
+            // the *new* conversation's content under this (old) conversationIdAtSend -- the exact
+            // corruption the generation-completion path below is separately guarded against.
+            val messagesSnapshotForSave = messages.toList()
+            lifecycleScope.launch(Dispatchers.IO) {
+                ConversationStore.saveMessages(applicationContext, conversationIdAtSend, messagesSnapshotForSave)
+            }
 
             generationJob = lifecycleScope.launch(Dispatchers.Default) {
                     var prompt = when {

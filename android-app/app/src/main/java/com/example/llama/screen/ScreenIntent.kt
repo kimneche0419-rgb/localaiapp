@@ -15,7 +15,11 @@ object ScreenIntent {
     fun detect(message: String): Action? {
         val trimmed = message.trim()
 
-        if (readPhrases.any { trimmed.contains(it) }) {
+        // Anchored the same way tap/type are below (endsWith, not contains): a message that only
+        // *references* one of these phrases mid-sentence -- e.g. "화면 읽어줘 라는 말이 자연스러워?" --
+        // used to get misclassified as a screen-read command instead of reaching the model as an
+        // ordinary chat question.
+        if (readPhrases.any { trimmed.endsWith(it) }) {
             return Action.Read
         }
 
