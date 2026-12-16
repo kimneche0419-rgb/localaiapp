@@ -17,7 +17,14 @@ import androidx.core.content.ContextCompat
 /** Creates the notification channel and posts/updates scheduled-task notifications. */
 object NotificationHelper {
     const val CHANNEL_ID = "scheduled_tasks"
-    private const val PROGRESS_NOTIFICATION_ID = 1
+    // Two distinct IDs: ScheduledTaskService and ScreenActionService are independent foreground
+    // services that can legitimately run at the same time (e.g. an alarm fires while a chat
+    // screen-control countdown is in flight). They used to share one hardcoded ID, so whichever
+    // finished first called stopForeground(STOP_FOREGROUND_REMOVE), which cancels that ID
+    // system-wide -- silently ripping the other, still-running service's visible notification
+    // out from under it.
+    private const val SCHEDULED_TASK_PROGRESS_NOTIFICATION_ID = 1
+    private const val SCREEN_ACTION_PROGRESS_NOTIFICATION_ID = 2
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -43,7 +50,9 @@ object NotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
 
-    fun progressNotificationId() = PROGRESS_NOTIFICATION_ID
+    fun scheduledTaskProgressNotificationId() = SCHEDULED_TASK_PROGRESS_NOTIFICATION_ID
+
+    fun screenActionProgressNotificationId() = SCREEN_ACTION_PROGRESS_NOTIFICATION_ID
 
     fun showResult(context: Context, taskId: Long, prompt: String, result: String) {
         ensureChannel(context)

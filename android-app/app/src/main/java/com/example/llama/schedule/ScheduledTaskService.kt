@@ -36,7 +36,7 @@ class ScheduledTaskService : Service() {
 
         NotificationHelper.ensureChannel(this)
         startForeground(
-            NotificationHelper.progressNotificationId(),
+            NotificationHelper.scheduledTaskProgressNotificationId(),
             NotificationHelper.buildProgressNotification(this, "예약된 질문을 처리하고 있어요...")
         )
 

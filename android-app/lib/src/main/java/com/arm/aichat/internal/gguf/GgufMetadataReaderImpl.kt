@@ -415,6 +415,11 @@ internal class GgufMetadataReaderImpl(
         MetadataType.ARRAY -> {
             val elemType = MetadataType.fromCode(littleEndianBytesToInt(input.readNBytesExact(4)))
             val len      = readLittleLong(input)
+            // A malformed/crafted file (e.g. a length field of 2^31) overflows len.toInt() to a
+            // negative count, which used to reach ArrayList(count) below and throw the wrong
+            // exception type (IllegalArgumentException) instead of this function's documented
+            // IOException-on-corrupt-file contract -- same validation readString() already does.
+            if (len < 0 || len > Int.MAX_VALUE) throw IOException("Array length too long: $len")
             val count    = len.toInt()
 
             if (arraySummariseThreshold >= 0 && count > arraySummariseThreshold) {
@@ -492,6 +497,10 @@ internal class GgufMetadataReaderImpl(
             MetadataType.ARRAY -> {
                 val elemType = MetadataType.fromCode(littleEndianBytesToInt(input.readNBytesExact(4)))
                 val len      = readLittleLong(input)
+                // Unvalidated, repeat(negativeCount) silently no-ops instead of erroring, which
+                // desyncs the rest of the parse from the actual byte stream without ever
+                // surfacing that the file was corrupt.
+                if (len < 0 || len > Int.MAX_VALUE) throw IOException("Array length too long: $len")
                 repeat(len.toInt()) { skipValue(input, elemType) }   // recursive skip
             }
         }

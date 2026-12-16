@@ -43,7 +43,7 @@ class ScreenActionService : Service() {
 
         NotificationHelper.ensureChannel(this)
         startForeground(
-            NotificationHelper.progressNotificationId(),
+            NotificationHelper.screenActionProgressNotificationId(),
             NotificationHelper.buildProgressNotification(this, "곧 화면 명령을 실행해요 -- 원하는 화면으로 전환해 주세요...")
         )
 

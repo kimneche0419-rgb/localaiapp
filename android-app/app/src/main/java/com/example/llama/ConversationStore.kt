@@ -3,6 +3,8 @@ package com.example.llama
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,20 +25,32 @@ object ConversationStore {
     private fun messagesFile(context: Context, conversationId: String) =
         File(context.filesDir, "chat_$conversationId.json")
 
+    // Guards every read-modify-write cycle on the index file (load -> mutate -> save), including
+    // the legacy-migration check below, which also writes it. Without this, two concurrent
+    // callers (e.g. a message-send's saveMessages() racing a new-chat create(), both routine user
+    // actions) can each load a pre-mutation snapshot and save their own version back, silently
+    // dropping the other's update (lost-update race) -- not a native lock, just coroutine-level,
+    // since all callers already go through Dispatchers.IO from this one process.
+    private val indexMutex = Mutex()
+
     /** All conversations, most recently active first. */
     suspend fun list(context: Context): List<Conversation> = withContext(Dispatchers.IO) {
-        migrateLegacyHistoryIfNeeded(context)
-        loadIndex(context).sortedByDescending { it.updatedAt }
+        indexMutex.withLock {
+            migrateLegacyHistoryIfNeeded(context)
+            loadIndex(context).sortedByDescending { it.updatedAt }
+        }
     }
 
     /** The most recently active conversation, or a fresh one if there are none yet. */
     suspend fun getOrCreateActive(context: Context): Conversation = withContext(Dispatchers.IO) {
-        migrateLegacyHistoryIfNeeded(context)
-        loadIndex(context).maxByOrNull { it.updatedAt } ?: createLocked(context)
+        indexMutex.withLock {
+            migrateLegacyHistoryIfNeeded(context)
+            loadIndex(context).maxByOrNull { it.updatedAt } ?: createLocked(context)
+        }
     }
 
     suspend fun create(context: Context): Conversation = withContext(Dispatchers.IO) {
-        createLocked(context)
+        indexMutex.withLock { createLocked(context) }
     }
 
     private fun createLocked(context: Context): Conversation {
@@ -54,21 +68,25 @@ object ConversationStore {
         withContext(Dispatchers.IO) {
             writeMessages(context, messagesFile(context, conversationId), messages)
 
-            val index = loadIndex(context).toMutableList()
-            val i = index.indexOfFirst { it.id == conversationId }
-            if (i != -1) {
-                val autoTitle = messages.firstOrNull { it.isUser }?.content?.let { titleFrom(it) }
-                index[i] = index[i].copy(
-                    updatedAt = System.currentTimeMillis(),
-                    title = autoTitle ?: index[i].title
-                )
-                saveIndex(context, index)
+            indexMutex.withLock {
+                val index = loadIndex(context).toMutableList()
+                val i = index.indexOfFirst { it.id == conversationId }
+                if (i != -1) {
+                    val autoTitle = messages.firstOrNull { it.isUser }?.content?.let { titleFrom(it) }
+                    index[i] = index[i].copy(
+                        updatedAt = System.currentTimeMillis(),
+                        title = autoTitle ?: index[i].title
+                    )
+                    saveIndex(context, index)
+                }
             }
         }
 
     suspend fun delete(context: Context, conversationId: String) = withContext(Dispatchers.IO) {
         messagesFile(context, conversationId).delete()
-        saveIndex(context, loadIndex(context).filterNot { it.id == conversationId })
+        indexMutex.withLock {
+            saveIndex(context, loadIndex(context).filterNot { it.id == conversationId })
+        }
     }
 
     private fun titleFrom(firstUserMessage: String): String {
@@ -97,7 +115,7 @@ object ConversationStore {
             // Write to a temp file first so a crash mid-write never corrupts the saved history.
             val tmp = File(context.filesDir, "${target.name}.tmp")
             tmp.writeText(arr.toString())
-            tmp.renameTo(target)
+            if (!tmp.renameTo(target)) Log.w(TAG, "Failed to replace ${target.name} (rename returned false)")
         }.onFailure { Log.w(TAG, "Failed to save ${target.name}", it) }
     }
 
@@ -127,7 +145,7 @@ object ConversationStore {
             }
             val tmp = File(context.filesDir, "$INDEX_FILENAME.tmp")
             tmp.writeText(arr.toString())
-            tmp.renameTo(indexFile(context))
+            if (!tmp.renameTo(indexFile(context))) Log.w(TAG, "Failed to replace $INDEX_FILENAME (rename returned false)")
         }.onFailure { Log.w(TAG, "Failed to save conversation index", it) }
     }
 

@@ -31,20 +31,26 @@ class ScreenControlActivity : AppCompatActivity() {
         findViewById<Button>(R.id.open_settings_button).setOnClickListener {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
+        // Every accessibility-service call below walks a live AccessibilityNodeInfo tree, which
+        // throws IllegalStateException per the Android API contract the instant the underlying
+        // window/view goes away mid-call (app backgrounding, a dialog closing, rotation) -- a
+        // routine occurrence here specifically, since this screen's whole purpose is testing
+        // these actions while switching between apps/screens. runCatching keeps that from
+        // crashing the app; same safety net ScreenActionService already has via its outer try/catch.
         findViewById<Button>(R.id.read_screen_button).setOnClickListener {
-            readResult.text = AiAccessibilityService.instance?.dumpScreenText()
-                ?: "접근성 서비스가 꺼져 있어요."
+            readResult.text = runCatching { AiAccessibilityService.instance?.dumpScreenText() }
+                .getOrNull() ?: "접근성 서비스가 꺼져 있어요."
         }
         findViewById<Button>(R.id.tap_button).setOnClickListener {
             val target = tapTarget.text?.toString()?.trim().orEmpty()
             if (target.isEmpty()) return@setOnClickListener
-            val ok = AiAccessibilityService.instance?.tapOnText(target) ?: false
+            val ok = runCatching { AiAccessibilityService.instance?.tapOnText(target) }.getOrNull() ?: false
             toast(if (ok) "'$target' 탭했어요" else "'$target'를 찾지 못했어요")
         }
         findViewById<Button>(R.id.type_button).setOnClickListener {
             val text = typeText.text?.toString().orEmpty()
             if (text.isEmpty()) return@setOnClickListener
-            val ok = AiAccessibilityService.instance?.typeText(text) ?: false
+            val ok = runCatching { AiAccessibilityService.instance?.typeText(text) }.getOrNull() ?: false
             toast(if (ok) "입력했어요" else "포커스된 입력칸을 찾지 못했어요")
         }
     }

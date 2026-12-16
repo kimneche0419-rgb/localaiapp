@@ -149,11 +149,25 @@ internal class InferenceEngineImpl private constructor(
      */
     override suspend fun loadModel(pathToModel: String) =
         withContext(llamaDispatcher) {
-            check(_state.value is InferenceEngine.State.Initialized) {
-                "Cannot load model in ${_state.value.javaClass.simpleName}!"
+            val previousState = _state.value
+            check(
+                previousState is InferenceEngine.State.Initialized ||
+                    previousState is InferenceEngine.State.ModelReady ||
+                    previousState is InferenceEngine.State.Error
+            ) {
+                "Cannot load model in ${previousState.javaClass.simpleName}!"
             }
 
             try {
+                // Switching models (ModelReady -> new model) needs the previous one unloaded
+                // first, same as cleanUp()'s ModelReady branch -- this is what lets callers like
+                // ModelsActivity.switchTo() just call loadModel() directly instead of always
+                // having to remember cleanUp() first, which nothing in the app actually did.
+                if (previousState is InferenceEngine.State.ModelReady) {
+                    Log.i(TAG, "Unloading previous model before loading a new one...")
+                    unload()
+                }
+
                 Log.i(TAG, "Checking access to model file... \n$pathToModel")
                 File(pathToModel).let {
                     require(it.exists()) { "File not found" }

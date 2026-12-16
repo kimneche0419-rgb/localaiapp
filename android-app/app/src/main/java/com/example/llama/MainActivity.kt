@@ -337,31 +337,43 @@ class MainActivity : AppCompatActivity() {
         ggufTv.text = "Parsing metadata from selected file \n$uri"
 
         lifecycleScope.launch(Dispatchers.IO) {
-            // Parse GGUF metadata
-            Log.i(TAG, "Parsing GGUF metadata...")
-            contentResolver.openInputStream(uri)?.use {
-                GgufMetadataReader.create().readStructuredMetadata(it)
-            }?.let { metadata ->
-                // Update UI to show GGUF metadata to user
-                Log.i(TAG, "GGUF parsed: \n$metadata")
-                withContext(Dispatchers.Main) {
-                    ggufTv.text = metadata.toString()
-                }
-
-                // Ensure the model file is available
-                val modelName = metadata.filename() + FILE_EXTENSION_GGUF
-                contentResolver.openInputStream(uri)?.use { input ->
-                    ensureModelFile(modelName, input)
-                }?.let { modelFile ->
-                    loadModel(modelName, modelFile)
-
+            runCatching {
+                // Parse GGUF metadata
+                Log.i(TAG, "Parsing GGUF metadata...")
+                contentResolver.openInputStream(uri)?.use {
+                    GgufMetadataReader.create().readStructuredMetadata(it)
+                }?.let { metadata ->
+                    // Update UI to show GGUF metadata to user
+                    Log.i(TAG, "GGUF parsed: \n$metadata")
                     withContext(Dispatchers.Main) {
-                        isModelReady = true
-                        userInputEt.hint = "Type and send a message!"
-                        userInputEt.isEnabled = true
-                        userActionFab.setImageResource(R.drawable.outline_send_24)
-                        userActionFab.isEnabled = true
+                        ggufTv.text = metadata.toString()
                     }
+
+                    // Ensure the model file is available
+                    val modelName = metadata.filename() + FILE_EXTENSION_GGUF
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        ensureModelFile(modelName, input)
+                    }?.let { modelFile ->
+                        loadModel(modelName, modelFile)
+
+                        withContext(Dispatchers.Main) {
+                            isModelReady = true
+                            userInputEt.hint = "Type and send a message!"
+                            userInputEt.isEnabled = true
+                            userActionFab.setImageResource(R.drawable.outline_send_24)
+                            userActionFab.isEnabled = true
+                        }
+                    }
+                }
+            }.onFailure { e ->
+                // A bad/corrupt/unsupported-architecture GGUF file used to crash the app here
+                // (loadModel threw uncaught); surface it instead and let the user pick again.
+                Log.e(TAG, "Failed to load selected GGUF file: $uri", e)
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@MainActivity, "모델 로드 실패: ${e.message}", Toast.LENGTH_LONG).show()
+                    ggufTv.text = "모델 로드 실패: ${e.message}"
+                    userInputEt.hint = "gguf 파일을 선택해 주세요"
+                    userActionFab.isEnabled = true
                 }
             }
         }
@@ -461,6 +473,12 @@ class MainActivity : AppCompatActivity() {
             messages.add(Message(UUID.randomUUID().toString(), userMsg, true))
             lastAssistantMsg.clear()
             messages.add(Message(UUID.randomUUID().toString(), lastAssistantMsg.toString(), false))
+            // RecyclerView's backing list just grew by 2 -- announce it as an insert (not just
+            // relying on the later notifyItemChanged() once the first token arrives), otherwise
+            // the adapter's item-count bookkeeping is wrong for any layout pass that lands between
+            // send and first token (scroll, rotation, predictive item animations).
+            messageAdapter.notifyItemRangeInserted(messages.size - 2, 2)
+            messagesRv.scrollToPosition(messages.size - 1)
             lifecycleScope.launch(Dispatchers.IO) { ConversationStore.saveMessages(applicationContext, conversationIdAtSend, messages) }
 
             generationJob = lifecycleScope.launch(Dispatchers.Default) {
@@ -485,13 +503,25 @@ class MainActivity : AppCompatActivity() {
                     }
                     engine.sendUserPrompt(prompt)
                         .onCompletion {
-                            ConversationStore.saveMessages(applicationContext, conversationIdAtSend, messages)
+                            // Switching conversation mid-stream only cooperatively cancels this
+                            // job (see switchToConversation): a continuation already dispatched to
+                            // the Main looper when cancel() was called still runs to completion.
+                            // Without this guard it would save the *new* (switched-to)
+                            // conversation's `messages` list under the *old* conversationIdAtSend,
+                            // corrupting that conversation's file on disk.
+                            if (conversationIdAtSend == currentConversationId) {
+                                ConversationStore.saveMessages(applicationContext, conversationIdAtSend, messages)
+                            }
                             withContext(Dispatchers.Main) {
                                 userInputEt.isEnabled = true
                                 userActionFab.isEnabled = true
                             }
                         }.collect { token ->
                             withContext(Dispatchers.Main) {
+                                // Same guard: skip mutating `messages`/the adapter once the user
+                                // has switched to a different conversation, since `messages` now
+                                // belongs to that other conversation, not this generation.
+                                if (conversationIdAtSend != currentConversationId) return@withContext
                                 val messageCount = messages.size
                                 check(messageCount > 0 && !messages[messageCount - 1].isUser)
 

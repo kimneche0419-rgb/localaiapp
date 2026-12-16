@@ -3,6 +3,8 @@ package com.example.llama.schedule
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -51,19 +53,25 @@ object ScheduledTaskStore {
             }
             val tmp = File(context.filesDir, "$FILENAME.tmp")
             tmp.writeText(arr.toString())
-            tmp.renameTo(file(context))
+            if (!tmp.renameTo(file(context))) Log.w(TAG, "Failed to replace $FILENAME (rename returned false)")
         }.onFailure { Log.w(TAG, "Failed to save scheduled tasks", it) }
     }
 
-    suspend fun add(context: Context, task: ScheduledTask) {
+    // Guards the load -> mutate -> save cycle in add/remove/update below. Without this, deleting
+    // two tasks in quick succession (each delete launches its own coroutine from
+    // ScheduledTasksActivity) can have one coroutine's load() run before the other's save()
+    // lands, silently dropping whichever mutation finishes last.
+    private val mutex = Mutex()
+
+    suspend fun add(context: Context, task: ScheduledTask): Unit = mutex.withLock {
         save(context, load(context) + task)
     }
 
-    suspend fun remove(context: Context, taskId: Long) {
+    suspend fun remove(context: Context, taskId: Long): Unit = mutex.withLock {
         save(context, load(context).filterNot { it.id == taskId })
     }
 
-    suspend fun update(context: Context, task: ScheduledTask) {
+    suspend fun update(context: Context, task: ScheduledTask): Unit = mutex.withLock {
         save(context, load(context).map { if (it.id == task.id) task else it })
     }
 
