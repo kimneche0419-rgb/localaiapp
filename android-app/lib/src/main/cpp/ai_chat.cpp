@@ -107,6 +107,18 @@ static llama_context *init_context(llama_model *model, const int n_ctx = DEFAULT
 static common_sampler *new_sampler(float temp) {
     common_params_sampling sparams;
     sparams.temp = temp;
+    // Small on-device models (e.g. the default Qwen2.5-0.5B) are prone to degenerate repetition
+    // loops -- the same phrase repeating forever -- especially combined with this low a
+    // temperature. Both the repeat penalty and the DRY (phrase-level) penalty are off by default
+    // in llama.cpp's sampling params, so enable them explicitly instead of relying on
+    // temperature/top-p alone to avoid it.
+    sparams.penalty_last_n     = 256;
+    sparams.penalty_repeat     = 1.15f;
+    sparams.penalty_freq       = 0.05f;
+    sparams.penalty_present    = 0.05f;
+    sparams.dry_multiplier     = 0.8f;
+    sparams.dry_allowed_length = 2;
+    sparams.dry_penalty_last_n = 256;
     return common_sampler_init(g_model, sparams);
 }
 
