@@ -35,7 +35,8 @@
         <activity
             android:name=".schedule.ScheduledTasksActivity"
             android:exported="false"
-            android:label="예약 작업" />
+            android:label="예약 작업"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
 
         <activity
             android:name=".ConversationsActivity"
@@ -61,6 +62,8 @@
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
             </intent-filter>
         </receiver>
 

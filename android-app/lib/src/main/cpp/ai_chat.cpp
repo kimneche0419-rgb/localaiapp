@@ -329,25 +329,34 @@ static int decode_tokens_in_batches(
         llama_context *context,
         common_batch &batch,
         const llama_tokens &tokens,
-        const llama_pos start_pos,
+        llama_pos &pos,  // in/out: caller's running position, must stay the single source of
+                          // truth so a mid-call shift_context() (which mutates the global
+                          // current_position) is immediately reflected here too. This used to be
+                          // a by-value `start_pos` snapshotted once at entry: once a long
+                          // conversation grew close to DEFAULT_CONTEXT_SIZE and a shift fired
+                          // partway through a multi-batch decode, every token from that point on
+                          // (including the rest of THIS call, and everything decoded after it)
+                          // kept computing positions from the now-stale start_pos, corrupting the
+                          // KV cache's position tags for the remainder of the conversation.
         const bool compute_last_logit = false) {
     // Process tokens in batches using the global batch
-    LOGd("%s: Decode %d tokens starting at position %d", __func__, (int) tokens.size(), start_pos);
+    LOGd("%s: Decode %d tokens starting at position %d", __func__, (int) tokens.size(), pos);
     for (int i = 0; i < (int) tokens.size(); i += BATCH_SIZE) {
         const int cur_batch_size = std::min((int) tokens.size() - i, BATCH_SIZE);
         batch.clear();
         LOGv("%s: Preparing a batch size of %d starting at: %d", __func__, cur_batch_size, i);
 
         // Shift context if current batch cannot fit into the context
-        if (start_pos + i + cur_batch_size >= DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM) {
+        if (pos + cur_batch_size >= DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM) {
             LOGw("%s: Current batch won't fit into context! Shifting...", __func__);
             shift_context();
+            pos = current_position;  // re-sync: shift_context() just mutated the global
         }
 
         // Add tokens to the batch with proper positions
         for (int j = 0; j < cur_batch_size; j++) {
             const llama_token token_id = tokens[i + j];
-            const llama_pos position = start_pos + i + j;
+            const llama_pos position = pos + j;
             const bool want_logit = compute_last_logit && (i + j == tokens.size() - 1);
             batch.add(token_id, position, 0, want_logit);
         }
@@ -358,6 +367,8 @@ static int decode_tokens_in_batches(
             LOGe("%s: llama_decode failed w/ %d", __func__, decode_result);
             return 1;
         }
+
+        pos += cur_batch_size;
     }
     return 0;
 }
@@ -400,14 +411,15 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_processSystemPrompt(
         return 1;
     }
 
-    // Decode system tokens in batches
+    // Decode system tokens in batches (current_position is passed and updated by reference,
+    // already correct on return even if a mid-call context shift happened)
     if (decode_tokens_in_batches(g_context, g_batch, system_tokens, current_position)) {
         LOGe("%s: llama_decode() failed!", __func__);
         return 2;
     }
 
     // Update position
-    system_prompt_position = current_position = (int) system_tokens.size();
+    system_prompt_position = current_position;
     return 0;
 }
 
@@ -453,16 +465,15 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_processUserPrompt(
     }
     const int user_prompt_size = (int) user_tokens.size();
 
-    // Decode user tokens in batches
+    // Decode user tokens in batches. current_position is passed and updated by reference now
+    // (including staying correctly in sync through any mid-call context shift), so it's already
+    // the right value here -- no separate "+= user_prompt_size" needed (that used to double-count
+    // it, on top of going stale across a shift).
     if (decode_tokens_in_batches(g_context, g_batch, user_tokens, current_position, true)) {
         LOGe("%s: llama_decode() failed!", __func__);
         return 2;
     }
 
-    // Update position
-    current_position += user_prompt_size;
-    // current_position above already includes user_prompt_size -- adding it again here used to
-    // make every turn generate roughly n_predict + user_prompt_size tokens instead of n_predict.
     stop_generation_position = current_position + n_predict;
     return 0;
 }

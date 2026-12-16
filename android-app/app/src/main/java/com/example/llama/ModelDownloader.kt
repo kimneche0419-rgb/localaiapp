@@ -2,11 +2,14 @@ package com.example.llama
 
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Downloads a [ModelOption] into the app's private `models/` directory if not already present;
@@ -14,6 +17,14 @@ import java.net.URL
  */
 object ModelDownloader {
     private const val TAG = "ModelDownloader"
+
+    // One lock per model filename: ModelsActivity's manual download and EngineProvider's
+    // on-demand download (triggered by a scheduled task firing in the background) call this
+    // independently with no shared coordination otherwise. Without this, both can end up with
+    // their own RandomAccessFile open on the *same* .part file at once, each seeking/writing at
+    // offsets computed from their own start time -- an unsynchronized concurrent write race that
+    // corrupts the file, which then gets renamed over `dest` as if it were a valid complete model.
+    private val locksByFilename = ConcurrentHashMap<String, Mutex>()
 
     /**
      * Downloads [model] into [modelsDir] if not already present.
@@ -26,10 +37,19 @@ object ModelDownloader {
         model: ModelOption,
         onProgress: (downloaded: Long, total: Long) -> Unit
     ): File = withContext(Dispatchers.IO) {
+        val lock = locksByFilename.getOrPut(model.filename) { Mutex() }
+        lock.withLock { downloadLocked(modelsDir, model, onProgress) }
+    }
+
+    private suspend fun downloadLocked(
+        modelsDir: File,
+        model: ModelOption,
+        onProgress: (downloaded: Long, total: Long) -> Unit
+    ): File {
         val dest = File(modelsDir, model.filename)
         if (dest.exists()) {
             Log.i(TAG, "Model already present: ${dest.path}")
-            return@withContext dest
+            return dest
         }
 
         val partFile = File(modelsDir, "${model.filename}.part")
@@ -55,11 +75,11 @@ object ModelDownloader {
 
             if (!resuming && partFile.exists()) partFile.delete()
 
+            var downloaded = alreadyHave
             RandomAccessFile(partFile, "rw").use { raf ->
                 raf.seek(alreadyHave)
                 conn.inputStream.use { input ->
                     val buffer = ByteArray(1 shl 16)
-                    var downloaded = alreadyHave
                     var lastReportedPercent = -1
                     while (true) {
                         val read = input.read(buffer)
@@ -75,12 +95,24 @@ object ModelDownloader {
                 }
             }
 
+            // A dropped connection (flaky network, server truncation) surfaces as a plain EOF
+            // (read() == -1), not necessarily an IOException -- without this check the loop above
+            // would exit "normally" on a short stream and the partial file would get renamed to
+            // `dest` as if it were a complete, valid model, with no later re-validation (the only
+            // "already downloaded" check anywhere is dest.exists()). Leaves partFile in place so
+            // the next attempt resumes instead of restarting from zero.
+            if (total > 0 && downloaded != total) {
+                throw IllegalStateException(
+                    "Incomplete download for ${model.displayName}: $downloaded/$total bytes"
+                )
+            }
+
             if (!partFile.renameTo(dest)) {
                 partFile.copyTo(dest, overwrite = true)
                 partFile.delete()
             }
             Log.i(TAG, "Downloaded ${model.displayName} to ${dest.path}")
-            dest
+            return dest
         } finally {
             conn.disconnect()
         }

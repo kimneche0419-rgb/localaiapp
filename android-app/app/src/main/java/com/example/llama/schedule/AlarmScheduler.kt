@@ -38,8 +38,34 @@ object AlarmScheduler {
         alarmManager.cancel(pendingIntentFor(context, taskId))
     }
 
+    /**
+     * Re-arms every enabled task (called after reboot and after a timezone/time change, both of
+     * which clear/desync previously-armed alarms). A non-repeating task whose target time already
+     * passed today is treated as missed rather than silently rescheduled for tomorrow -- e.g. the
+     * device was off from 8-10am spanning a 9am one-shot reminder: deferring it to "tomorrow
+     * 9am" would fire a reminder for the wrong day with no indication anything was missed, which
+     * is worse than just not firing it. A daily task keeps rolling forward as normal.
+     */
     suspend fun rescheduleAll(context: Context) {
-        ScheduledTaskStore.load(context).filter { it.enabled }.forEach { schedule(context, it) }
+        ScheduledTaskStore.load(context).filter { it.enabled }.forEach { task ->
+            if (!task.repeatDaily && hasTimePassedToday(task.hour, task.minute)) {
+                Log.i(TAG, "Task ${task.id} missed its one-shot trigger time, disabling instead of deferring a day")
+                ScheduledTaskStore.update(context, task.copy(enabled = false))
+            } else {
+                schedule(context, task)
+            }
+        }
+    }
+
+    private fun hasTimePassedToday(hour: Int, minute: Int): Boolean {
+        val now = Calendar.getInstance()
+        val target = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, hour)
+            set(Calendar.MINUTE, minute)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return target.before(now)
     }
 
     private fun pendingIntentFor(context: Context, taskId: Long): PendingIntent {
