@@ -214,7 +214,13 @@ class MainActivity : AppCompatActivity() {
             val name = queryFileName(uri) ?: uri.lastPathSegment ?: "파일"
             val text = runCatching {
                 contentResolver.openInputStream(uri)?.use { input ->
-                    val bytes = input.readBytes()
+                    // Bounded read, not readBytes(): the file picker accepts any mime type with
+                    // no size limit, so a multi-hundred-MB/GB pick (video misidentified as a
+                    // document, a large log dump, etc.) used to allocate a full-file-sized
+                    // ByteArray plus a second full-size String before the ATTACHMENT_MAX_CHARS
+                    // cap was ever applied -- a realistic OOM crash. 4 bytes/char is UTF-8's
+                    // worst case, so this is always enough to fill ATTACHMENT_MAX_CHARS chars.
+                    val bytes = input.readNBytes(ATTACHMENT_MAX_CHARS * 4)
                     val decoded = String(bytes, Charsets.UTF_8)
                     // Heuristic: if decoding produced a lot of replacement chars, treat as binary.
                     val isLikelyText = decoded.count { it == '\uFFFD' } < decoded.length / 20
@@ -245,11 +251,26 @@ class MainActivity : AppCompatActivity() {
     private val conversationPicker = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        val id = result.data?.getStringExtra(ConversationsActivity.EXTRA_CONVERSATION_ID) ?: return@registerForActivityResult
-        if (id == currentConversationId) return@registerForActivityResult
+        val id = result.data?.getStringExtra(ConversationsActivity.EXTRA_CONVERSATION_ID)
+        if (id != null && id != currentConversationId) {
+            lifecycleScope.launch {
+                val saved = ConversationStore.loadMessages(applicationContext, id)
+                switchToConversation(id, saved)
+            }
+            return@registerForActivityResult
+        }
+        // No explicit pick -- most commonly the user deleted some conversations in the list
+        // screen and just pressed back. Nothing else detects that the *currently open*
+        // conversation was one of the deleted ones: saveMessages() would otherwise happily
+        // recreate its JSON file on the very next send, silently resurrecting it as a file the
+        // conversation list (its index) no longer references -- an invisible, ever-growing leak.
         lifecycleScope.launch {
-            val saved = ConversationStore.loadMessages(applicationContext, id)
-            switchToConversation(id, saved)
+            val stillExists = ConversationStore.list(applicationContext).any { it.id == currentConversationId }
+            if (!stillExists) {
+                val active = ConversationStore.getOrCreateActive(applicationContext)
+                val saved = ConversationStore.loadMessages(applicationContext, active.id)
+                switchToConversation(active.id, saved)
+            }
         }
     }
 

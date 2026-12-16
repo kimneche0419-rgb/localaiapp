@@ -6,8 +6,7 @@
    See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <!-- See data_extraction_rules.xml for why: keeps full conversation transcripts, scheduled
+         task prompts, and downloaded model weights out of backup, both for privacy and size. -->
+    <exclude domain="file" path="." />
 </full-backup-content>

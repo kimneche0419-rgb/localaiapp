@@ -4,16 +4,17 @@
    for details.
 -->
 <data-extraction-rules>
-    <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
-    </cloud-backup>
     <!--
-    <device-transfer>
-        <include .../>
-        <exclude .../>
-    </device-transfer>
+       This app's whole value proposition is local, on-device chat: excluding the "file" domain
+       (context.filesDir) keeps full conversation transcripts (chat_[id].json), scheduled task
+       prompts, and downloaded multi-hundred-MB model weights out of Android's automatic cloud
+       backup, which would otherwise silently upload them to the user's Google account in
+       plaintext with no app-level opt-out.
     -->
+    <cloud-backup>
+        <exclude domain="file" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="." />
+    </device-transfer>
 </data-extraction-rules>
