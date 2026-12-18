@@ -13,6 +13,7 @@ import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.example.llama.screen.SensitiveTapAction
 
 /** Creates the notification channel and posts/updates scheduled-task notifications. */
 object NotificationHelper {
@@ -79,6 +80,52 @@ object NotificationHelper {
     }
 
     /**
+     * An approval-card style notification shown before tapping anything whose label suggests a
+     * payment/money-transfer/irreversible action (see [com.example.llama.screen.ScreenIntent.
+     * isSensitiveTapTarget]) -- mirroring how commercial phone-control assistants pause for
+     * explicit confirmation before these specifically, rather than auto-executing every command
+     * the same way. [requestId] round-trips through the action buttons' PendingIntents so
+     * [com.example.llama.screen.ScreenActionService] can resolve the matching suspended request.
+     */
+    fun showSensitiveActionConfirmation(context: Context, requestId: Long, target: String) {
+        ensureChannel(context)
+        val notificationId = requestId.hashCode()
+
+        fun confirmIntent(approved: Boolean) = Intent(SensitiveTapAction.ACTION_CONFIRM).apply {
+            setPackage(context.packageName)
+            putExtra(SensitiveTapAction.EXTRA_REQUEST_ID, requestId)
+            putExtra(SensitiveTapAction.EXTRA_APPROVED, approved)
+            putExtra(SensitiveTapAction.EXTRA_NOTIFICATION_ID, notificationId)
+        }
+
+        fun confirmPendingIntent(approved: Boolean) = PendingIntent.getBroadcast(
+            context,
+            requestId.hashCode() * 2 + (if (approved) 1 else 0),
+            confirmIntent(approved),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.outline_alarm_24)
+            .setContentTitle("승인이 필요해요")
+            .setContentText("'$target' 버튼을 누르려고 해요")
+            .setStyle(
+                NotificationCompat.BigTextStyle().bigText(
+                    "화면에서 '$target'(이)라는 요소를 찾아 누르려고 해요. 결제·송금·삭제처럼 되돌리기 " +
+                        "어려운 동작일 수 있어 먼저 확인해요. 1분 안에 응답이 없으면 실행하지 않아요."
+                )
+            )
+            .addAction(0, "승인", confirmPendingIntent(true))
+            .addAction(0, "취소", confirmPendingIntent(false))
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .build()
+
+        postIfAllowed(context, notificationId, notification)
+    }
+
+    /**
      * Shown when the OS refused to start the background service for a scheduled task (almost
      * always because "Alarms & reminders" wasn't granted, so the alarm fired inexact and
      * starting a foreground service from it isn't allowed). Tapping it jumps straight to the
@@ -120,5 +167,10 @@ object NotificationHelper {
         if (hasPostPermission) {
             NotificationManagerCompat.from(context).notify(id, notification)
         }
+    }
+
+    /** Dismisses a notification by id, e.g. the approval card once the user has responded. */
+    fun cancel(context: Context, id: Int) {
+        NotificationManagerCompat.from(context).cancel(id)
     }
 }

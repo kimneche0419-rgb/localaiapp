@@ -1,21 +1,30 @@
 package com.example.llama.screen
 
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.example.llama.ConversationStore
 import com.example.llama.EngineProvider
 import com.example.llama.Message
 import com.example.llama.NotificationHelper
 import com.example.llama.WebInfo
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Runs a chat-triggered screen command (tap/type/read) as a foreground service, *after* the
@@ -30,6 +39,27 @@ import java.util.UUID
  */
 class ScreenActionService : Service() {
     private val scope = CoroutineScope(Dispatchers.Default + Job())
+
+    private val confirmationReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val requestId = intent.getLongExtra(SensitiveTapAction.EXTRA_REQUEST_ID, -1L)
+            val approved = intent.getBooleanExtra(SensitiveTapAction.EXTRA_APPROVED, false)
+            val notificationId = intent.getIntExtra(SensitiveTapAction.EXTRA_NOTIFICATION_ID, 0)
+            pendingConfirmations.remove(requestId)?.complete(approved)
+            NotificationHelper.cancel(this@ScreenActionService, notificationId)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        val filter = IntentFilter(SensitiveTapAction.ACTION_CONFIRM)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.registerReceiver(this, confirmationReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(confirmationReceiver, filter)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -72,8 +102,13 @@ class ScreenActionService : Service() {
 
         val (userMsg, result) = when (actionType) {
             ACTION_TAP -> payload to (
-                if (service?.tapOnText(payload) == true) "'$payload' 눌렀어요."
-                else "'$payload'를 화면에서 찾지 못했어요."
+                if (ScreenIntent.isSensitiveTapTarget(payload) && !requestConfirmation(payload)) {
+                    "승인하지 않거나 응답이 없어 실행하지 않았어요."
+                } else if (service?.tapOnText(payload) == true) {
+                    "'$payload' 눌렀어요."
+                } else {
+                    "'$payload'를 화면에서 찾지 못했어요."
+                }
                 )
             ACTION_TYPE -> payload to (
                 if (service?.typeText(payload) == true) "'$payload' 입력했어요."
@@ -99,13 +134,35 @@ class ScreenActionService : Service() {
         ConversationStore.saveMessages(this, conversation.id, history)
     }
 
+    /**
+     * Posts an approval-card notification and suspends until the user taps 승인/취소 on it, or
+     * [CONFIRMATION_TIMEOUT_MS] passes with no response (treated the same as 취소, so a sensitive
+     * action never executes just because the user didn't see the notification in time).
+     */
+    private suspend fun requestConfirmation(target: String): Boolean {
+        val requestId = System.currentTimeMillis()
+        val deferred = CompletableDeferred<Boolean>()
+        pendingConfirmations[requestId] = deferred
+        NotificationHelper.showSensitiveActionConfirmation(this, requestId, target)
+        return try {
+            withTimeout(CONFIRMATION_TIMEOUT_MS) { deferred.await() }
+        } catch (e: TimeoutCancellationException) {
+            false
+        } finally {
+            pendingConfirmations.remove(requestId)
+        }
+    }
+
     override fun onDestroy() {
+        unregisterReceiver(confirmationReceiver)
         scope.cancel()
         super.onDestroy()
     }
 
     companion object {
         private const val TAG = "ScreenActionService"
+        private const val CONFIRMATION_TIMEOUT_MS = 60_000L
+        private val pendingConfirmations = ConcurrentHashMap<Long, CompletableDeferred<Boolean>>()
         private const val SCREEN_ACTION_DELAY_MS = 3000L
         const val EXTRA_ACTION_TYPE = "action_type"
         const val EXTRA_PAYLOAD = "payload"

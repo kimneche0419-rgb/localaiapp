@@ -233,7 +233,14 @@ class MainActivity : AppCompatActivity() {
                 pendingAttachmentText = text
                 attachmentIndicator.visibility = View.VISIBLE
                 attachmentIndicator.text = if (text != null) {
-                    "📎 $name 첨부됨 (다음 메시지에 내용 포함)"
+                    // Commercial phone agents keep passwords/card numbers out of the chat entirely
+                    // (a secure vault the AI never sees the value of). This app has no such vault,
+                    // and the model does run fully on-device either way, but attaching a password
+                    // or card number here is still never needed for any feature of this app, so a
+                    // plain heuristic warning (not a block -- that'd be overreach for a false
+                    // positive) nudges the user the same way, without silently sending it along.
+                    val warning = if (looksLikeSensitiveContent(text)) " ⚠️ 비밀번호/카드번호로 보이는 내용이 있어요" else ""
+                    "📎 $name 첨부됨 (다음 메시지에 내용 포함)$warning"
                 } else {
                     "📎 $name 첨부됨 (텍스트로 읽을 수 없어 파일명만 참고)"
                 }
@@ -247,6 +254,20 @@ class MainActivity : AppCompatActivity() {
             if (nameIndex >= 0 && cursor.moveToFirst()) cursor.getString(nameIndex) else null
         }
     }.getOrNull()
+
+    /**
+     * Rough heuristic, not a scanner: a 13-19 digit run (card-number length, with optional
+     * spaces/dashes as typically formatted) or a password/PIN/CVC-style keyword followed closely
+     * by a value. False positives are fine here (it only changes a warning string); false
+     * negatives are expected too -- this is a nudge, not a guarantee.
+     */
+    private fun looksLikeSensitiveContent(text: String): Boolean {
+        val cardNumberLike = Regex("""\b(?:\d[ -]?){13,19}\b""")
+        val secretKeywordNearValue = Regex(
+            """(?i)(비밀번호|패스워드|password|pin\s?번호|cvc|cvv)\s*[:=]?\s*\S{3,}"""
+        )
+        return cardNumberLike.containsMatchIn(text) || secretKeywordNearValue.containsMatchIn(text)
+    }
 
     private val conversationPicker = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()

@@ -12,6 +12,24 @@ object ScreenIntent {
     private val tapSuffixes = listOf("눌러줘", "탭해줘", "클릭해줘")
     private val typeSuffixes = listOf("라고 입력해줘", "라고 입력", "입력해줘")
 
+    // Commercial phone-control agents (e.g. Pickle, Meta Muse) gate payment/money-transfer/
+    // irreversible actions behind an explicit approval step -- showing the target, amount, and
+    // date before tapping -- rather than auto-executing them, specifically because these actions
+    // are hard or impossible to undo if the tap landed on the wrong element. This app has no
+    // on-screen amount to show (it only knows the button's text label, not page context), so the
+    // equivalent here is: pause and require an explicit approval tap before touching anything
+    // whose label suggests money movement or an irreversible/binding action, instead of blindly
+    // tapping after the countdown like every other screen command.
+    private val sensitiveTapKeywords = listOf(
+        "결제", "구매", "주문", "송금", "이체", "전송", "충전", "환불",
+        "삭제", "탈퇴", "해지", "가입"
+    )
+
+    /** Whether a [Action.Tap] target looks like it triggers a payment/money-transfer/irreversible
+     * action, and should be confirmed with the user before actually tapping it. */
+    fun isSensitiveTapTarget(target: String): Boolean =
+        sensitiveTapKeywords.any { target.contains(it) }
+
     fun detect(message: String): Action? {
         val trimmed = message.trim()
 
