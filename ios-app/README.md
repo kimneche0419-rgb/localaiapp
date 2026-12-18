@@ -41,6 +41,92 @@ Xcode에서:
 2. 시뮬레이터 또는 실기기 선택 후 ⌘R로 Run
    (실기기는 무료 Apple ID로도 7일짜리 서명 가능, 장기 배포는 유료 개발자 계정 필요)
 
+## .ipa 파일 만들기 (실기기/배포용 설치 파일)
+
+`.ipa`는 `xcodebuild archive`로만 만들 수 있어 **전체 Xcode가 설치된 Mac**에서만 가능함
+(이 저장소를 작업한 환경엔 Command Line Tools만 있어서 여기선 만들 수 없었음 — 아래 과정을
+그 Mac에서 직접 실행해줘).
+
+### 사전 준비
+- Xcode (App Store에서 설치, 무료)
+- Apple ID (무료 계정도 가능 — 단, 배포 방식에 따라 제약이 다름, 아래 "서명 방식" 참고)
+- 프로젝트 루트에서 1단계(`./build-xcframework.sh`)는 먼저 끝나 있어야 함
+
+### 방법 A — Xcode GUI (가장 간단, 추천)
+1. `open ios-app/llama.swiftui.xcodeproj`
+2. 좌측 네비게이터에서 프로젝트 선택 → `llama.swiftui` 타겟 → **Signing & Capabilities** 탭
+   - "Automatically manage signing" 체크
+   - **Team**: 본인 Apple ID (개인 팀) 또는 유료 개발자 팀 선택
+   - Bundle Identifier는 이미 `com.localaiapp.AiChat`로 설정돼 있음 (겹치면 바꿔도 됨, 예:
+     `com.<본인이름>.aichat`)
+3. 상단 기기 선택을 **Any iOS Device (arm64)** 로 변경 (시뮬레이터가 아니어야 .ipa 추출 가능)
+4. 메뉴 **Product → Archive** (빌드가 끝나면 Organizer 창이 자동으로 뜸)
+5. Organizer에서 방금 만든 Archive 선택 → **Distribute App**
+6. 배포 방식 선택 (아래 "서명 방식" 표 참고) → 계속 진행하면 `.ipa` 파일이 지정한 폴더에 생성됨
+
+### 방법 B — 커맨드라인 (`xcodebuild`)
+```bash
+cd ios-app
+
+# 1) 아카이브 생성
+xcodebuild archive \
+  -project llama.swiftui.xcodeproj \
+  -scheme llama.swiftui \
+  -configuration Release \
+  -archivePath build/AiChat.xcarchive \
+  -destination 'generic/platform=iOS' \
+  -allowProvisioningUpdates
+
+# 2) ExportOptions.plist 작성 (아래 예시 중 하나 선택해서 export-options.plist로 저장)
+
+# 3) .ipa로 내보내기
+xcodebuild -exportArchive \
+  -archivePath build/AiChat.xcarchive \
+  -exportPath build/ipa \
+  -exportOptionsPlist export-options.plist
+# 결과: build/ipa/llama.swiftui.ipa (또는 export-options.plist의 설정에 따른 이름)
+```
+
+`export-options.plist` 예시 (개발용 — development):
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>method</key>
+    <string>development</string>
+    <key>teamID</key>
+    <string>여기에_본인_TEAM_ID</string>
+    <key>signingStyle</key>
+    <string>automatic</string>
+    <key>compileBitcode</key>
+    <false/>
+</dict>
+</plist>
+```
+`teamID`는 Xcode → Settings → Accounts → 본인 Apple ID 선택 → 팀 옆 괄호 안의 10자리 문자열,
+또는 https://developer.apple.com/account 로그인 후 Membership 페이지에서 확인.
+
+### 서명 방식 (`method` 값) 별 차이
+
+| method | 필요한 계정 | 설치 가능 범위 | 유효기간 |
+| --- | --- | --- | --- |
+| `development` | 무료 Apple ID도 가능 | Xcode에 등록한 본인 기기만 | 무료 계정 7일 / 유료 계정 1년 |
+| `ad-hoc` | **유료** 개발자 계정 (연 $99) | 미리 UDID 등록한 기기 최대 100대 (Diawi 등으로 링크 배포 가능) | 1년 |
+| `app-store` | 유료 개발자 계정 | App Store Connect 업로드 → 심사 후 App Store 또는 TestFlight | 심사 통과 시 영구 |
+| `enterprise` | Apple Developer Enterprise Program (별도 가입) | 사내 배포, UDID 등록 불필요하지만 조직 인증 필요 | 1년 |
+
+**무료 계정으로 할 수 있는 것**: `development` 방식으로 본인 기기에 설치하는 `.ipa`까지는 가능함
+(Xcode에서 기기를 한 번 등록해야 함: 기기를 Mac에 USB로 연결 → Xcode가 자동 인식). 다른 사람에게
+파일만 보내서 설치하게 하려면(Ad Hoc) 유료 계정이 필요함.
+
+### 기기 UDID 등록 (ad-hoc 배포 시)
+1. 기기를 Mac에 연결 → Xcode → Window → Devices and Simulators에서 UDID 확인, 또는
+   https://developer.apple.com/account/resources/devices/list 에서 직접 추가
+2. Apple Developer 사이트 → Certificates, Identifiers & Profiles → Devices에 UDID 등록
+3. Xcode에서 Automatic Signing을 다시 한번 트리거(Signing & Capabilities 탭 벗어났다 들어오기)하면
+   새 Provisioning Profile에 그 기기가 포함됨
+
 ## 구조
 ```
 ios-app/
