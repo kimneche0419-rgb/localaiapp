@@ -66,6 +66,7 @@ class MainActivity : AppCompatActivity() {
     // Pending "+" attachment, cleared after it's sent once
     private var pendingAttachmentName: String? = null
     private var pendingAttachmentText: String? = null
+    private var pendingImagePath: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -342,9 +343,16 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocument()
     ) { uri -> uri?.let { handleAttachment(it) } }
 
-    /** Reads a text-like file's content to ground the next prompt with; binary files are just
-     * noted by name since this is a text-only model. */
+    /** Reads a text-like file's content to ground the next prompt with; image files are kept
+     * (not text-extracted) and sent to a vision-capable model instead -- see
+     * [handleImageAttachment]. Other binary files are just noted by name since there's no way to
+     * ground a plain-text-only model with them. */
     private fun handleAttachment(uri: Uri) {
+        val mimeType = contentResolver.getType(uri)
+        if (mimeType?.startsWith("image/") == true) {
+            handleImageAttachment(uri)
+            return
+        }
         lifecycleScope.launch(Dispatchers.IO) {
             val name = queryFileName(uri) ?: uri.lastPathSegment ?: "파일"
             val text = runCatching {
@@ -366,6 +374,7 @@ class MainActivity : AppCompatActivity() {
             withContext(Dispatchers.Main) {
                 pendingAttachmentName = name
                 pendingAttachmentText = text
+                pendingImagePath = null // mutually exclusive with an image attachment
                 attachmentIndicator.visibility = View.VISIBLE
                 attachmentIndicator.text = if (text != null) {
                     // Commercial phone agents keep passwords/card numbers out of the chat entirely
@@ -378,6 +387,50 @@ class MainActivity : AppCompatActivity() {
                     "📎 $name 첨부됨 (다음 메시지에 내용 포함)$warning"
                 } else {
                     "📎 $name 첨부됨 (텍스트로 읽을 수 없어 파일명만 참고)"
+                }
+            }
+        }
+    }
+
+    /** The native vision pipeline (libmtmd) needs a real file path, not a `content://` URI, so
+     * the picked image is copied into the app's cache dir first. Requires [InferenceEngine.
+     * visionReady] (a vision model's mmproj actually loaded, not just that the *catalog entry*
+     * claims to support vision -- the download could have failed, or the user could still be on
+     * a text-only model) -- otherwise this nudges the user to switch models instead of silently
+     * discarding the image the way every other binary attachment already does. */
+    private fun handleImageAttachment(uri: Uri) {
+        if (!engine.visionReady) {
+            pendingAttachmentName = null
+            pendingAttachmentText = null
+            pendingImagePath = null
+            attachmentIndicator.visibility = View.VISIBLE
+            attachmentIndicator.text = "🖼️ 이미지를 분석하려면 모델 목록에서 이미지 분석 모델로 전환해 주세요"
+            return
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            val copied = runCatching {
+                val dest = File(cacheDir, "attachment_${System.currentTimeMillis()}.img")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { output ->
+                        // Bounded copy for the same reason the text-attachment path above is
+                        // bounded: an unexpectedly huge "image" pick (a mislabeled video, etc.)
+                        // shouldn't be able to fill the cache dir or stall the UI indefinitely.
+                        val limited = input.readNBytes(MAX_IMAGE_ATTACHMENT_BYTES)
+                        output.write(limited)
+                    }
+                }
+                dest
+            }.getOrNull()
+
+            withContext(Dispatchers.Main) {
+                pendingAttachmentName = null
+                pendingAttachmentText = null
+                pendingImagePath = copied?.path
+                attachmentIndicator.visibility = View.VISIBLE
+                attachmentIndicator.text = if (copied != null) {
+                    "🖼️ 이미지 첨부됨 (다음 메시지와 함께 분석)"
+                } else {
+                    "이미지를 읽지 못했어요"
                 }
             }
         }
@@ -477,6 +530,22 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             loadModel(model.filename, modelFile)
+            if (model.supportsVision) {
+                val mmprojFile = ModelDownloader.ensureMmprojDownloaded(ensureModelsDirectory(), model) { downloaded, total ->
+                    val mb = downloaded / (1024 * 1024)
+                    val label = if (total > 0) {
+                        val percent = (downloaded * 100 / total).toInt()
+                        "${model.displayName} 이미지 인식기 다운로드 중... $percent% (${mb}MB/${total / (1024 * 1024)}MB)"
+                    } else {
+                        "${model.displayName} 이미지 인식기 다운로드 중... ${mb}MB"
+                    }
+                    lifecycleScope.launch(Dispatchers.Main) {
+                        userInputEt.hint = label
+                        ggufTv.text = label
+                    }
+                }
+                engine.loadMmproj(mmprojFile.path)
+            }
         }.onSuccess {
             withContext(Dispatchers.Main) {
                 isModelReady = true
@@ -649,12 +718,14 @@ class MainActivity : AppCompatActivity() {
             val conversationIdAtSend = currentConversationId
             val attachmentNameAtSend = pendingAttachmentName
             val attachmentTextAtSend = pendingAttachmentText
+            val imagePathAtSend = pendingImagePath
             pendingAttachmentName = null
             pendingAttachmentText = null
+            pendingImagePath = null
             attachmentIndicator.visibility = View.GONE
 
             // Update message states
-            messages.add(Message(UUID.randomUUID().toString(), userMsg, true))
+            messages.add(Message(UUID.randomUUID().toString(), userMsg, true, imagePath = imagePathAtSend))
             lastAssistantMsg.clear()
             messages.add(Message(UUID.randomUUID().toString(), lastAssistantMsg.toString(), false))
             // RecyclerView's backing list just grew by 2 -- announce it as an insert (not just
@@ -694,7 +765,11 @@ class MainActivity : AppCompatActivity() {
                     if (style.isNotBlank()) {
                         prompt = "다음 스타일/말투를 지켜서 답해줘: \"$style\"\n\n$prompt"
                     }
-                    engine.sendUserPrompt(prompt)
+                    (if (imagePathAtSend != null) {
+                        engine.sendUserPromptWithImage(prompt, imagePathAtSend)
+                    } else {
+                        engine.sendUserPrompt(prompt)
+                    })
                         .onCompletion {
                             // Switching conversation mid-stream only cooperatively cancels this
                             // job (see switchToConversation): a continuation already dispatched to
@@ -778,6 +853,7 @@ class MainActivity : AppCompatActivity() {
         private const val DIRECTORY_MODELS = "models"
         private const val FILE_EXTENSION_GGUF = ".gguf"
         private const val ATTACHMENT_MAX_CHARS = 6000
+        private const val MAX_IMAGE_ATTACHMENT_BYTES = 20 * 1024 * 1024 // 20MB, well above any phone-camera JPEG
 
         private const val BENCH_PROMPT_PROCESSING_TOKENS = 512
         private const val BENCH_TOKEN_GENERATION_TOKENS = 128

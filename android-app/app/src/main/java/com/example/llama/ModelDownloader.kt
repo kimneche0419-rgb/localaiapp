@@ -36,24 +36,46 @@ object ModelDownloader {
         modelsDir: File,
         model: ModelOption,
         onProgress: (downloaded: Long, total: Long) -> Unit
-    ): File = withContext(Dispatchers.IO) {
-        val lock = locksByFilename.getOrPut(model.filename) { Mutex() }
-        lock.withLock { downloadLocked(modelsDir, model, onProgress) }
-    }
+    ): File = ensureFileDownloaded(modelsDir, model.filename, model.downloadUrl, model.displayName, onProgress)
 
-    private suspend fun downloadLocked(
+    /** Downloads [model]'s vision projector (mmproj) file into [modelsDir] if not already
+     * present. Only call for a [ModelOption.supportsVision] entry -- throws otherwise. */
+    suspend fun ensureMmprojDownloaded(
         modelsDir: File,
         model: ModelOption,
         onProgress: (downloaded: Long, total: Long) -> Unit
     ): File {
-        val dest = File(modelsDir, model.filename)
+        val mmprojFilename = requireNotNull(model.mmprojFilename) { "${model.displayName} has no mmproj file" }
+        val mmprojUrl = requireNotNull(model.mmprojDownloadUrl)
+        return ensureFileDownloaded(modelsDir, mmprojFilename, mmprojUrl, "${model.displayName} (이미지 인식기)", onProgress)
+    }
+
+    private suspend fun ensureFileDownloaded(
+        modelsDir: File,
+        filename: String,
+        downloadUrl: String,
+        displayName: String,
+        onProgress: (downloaded: Long, total: Long) -> Unit
+    ): File = withContext(Dispatchers.IO) {
+        val lock = locksByFilename.getOrPut(filename) { Mutex() }
+        lock.withLock { downloadLocked(modelsDir, filename, downloadUrl, displayName, onProgress) }
+    }
+
+    private suspend fun downloadLocked(
+        modelsDir: File,
+        filename: String,
+        downloadUrl: String,
+        displayName: String,
+        onProgress: (downloaded: Long, total: Long) -> Unit
+    ): File {
+        val dest = File(modelsDir, filename)
         if (dest.exists()) {
             Log.i(TAG, "Model already present: ${dest.path}")
             return dest
         }
 
-        val partFile = File(modelsDir, "${model.filename}.part")
-        val conn = (URL(model.downloadUrl).openConnection() as HttpURLConnection).apply {
+        val partFile = File(modelsDir, "$filename.part")
+        val conn = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = true
             connectTimeout = 15_000
             readTimeout = 15_000
@@ -66,7 +88,7 @@ object ModelDownloader {
         try {
             val status = conn.responseCode
             if (status !in 200..299 && status != HttpURLConnection.HTTP_PARTIAL) {
-                throw IllegalStateException("HTTP $status while downloading ${model.displayName}")
+                throw IllegalStateException("HTTP $status while downloading $displayName")
             }
             val resuming = status == HttpURLConnection.HTTP_PARTIAL
             val alreadyHave = if (resuming) partFile.length() else 0L
@@ -103,7 +125,7 @@ object ModelDownloader {
             // the next attempt resumes instead of restarting from zero.
             if (total > 0 && downloaded != total) {
                 throw IllegalStateException(
-                    "Incomplete download for ${model.displayName}: $downloaded/$total bytes"
+                    "Incomplete download for $displayName: $downloaded/$total bytes"
                 )
             }
 
@@ -111,7 +133,7 @@ object ModelDownloader {
                 partFile.copyTo(dest, overwrite = true)
                 partFile.delete()
             }
-            Log.i(TAG, "Downloaded ${model.displayName} to ${dest.path}")
+            Log.i(TAG, "Downloaded $displayName to ${dest.path}")
             return dest
         } finally {
             conn.disconnect()

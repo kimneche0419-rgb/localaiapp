@@ -100,7 +100,12 @@ object ConversationStore {
             val arr = JSONArray(file.readText())
             (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
-                Message(o.getString("id"), o.getString("content"), o.getBoolean("isUser"))
+                Message(
+                    o.getString("id"),
+                    o.getString("content"),
+                    o.getBoolean("isUser"),
+                    imagePath = o.optString("imagePath", null)
+                )
             }
         }.onFailure { Log.w(TAG, "Failed to load ${file.name}, starting fresh", it) }
             .getOrDefault(emptyList())
@@ -110,7 +115,9 @@ object ConversationStore {
         runCatching {
             val arr = JSONArray()
             for (m in messages) {
-                arr.put(JSONObject().put("id", m.id).put("content", m.content).put("isUser", m.isUser))
+                val o = JSONObject().put("id", m.id).put("content", m.content).put("isUser", m.isUser)
+                if (m.imagePath != null) o.put("imagePath", m.imagePath)
+                arr.put(o)
             }
             // Write to a temp file first so a crash mid-write never corrupts the saved history.
             val tmp = File(context.filesDir, "${target.name}.tmp")

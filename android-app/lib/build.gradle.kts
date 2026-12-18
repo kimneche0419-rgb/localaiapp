@@ -31,6 +31,12 @@ android {
                 arguments += "-DLLAMA_OPENSSL=OFF"
                 arguments += "-DLLAMA_CURL=OFF"
 
+                // Vision/multimodal support (image analysis): builds tools/mtmd as a standalone
+                // library without pulling in the rest of tools/ (LLAMA_BUILD_TOOLS stays OFF, via
+                // the dedicated hook upstream added for exactly this -- see
+                // llama.cpp/CMakeLists.txt's LLAMA_BUILD_MTMD option).
+                arguments += "-DLLAMA_BUILD_MTMD=ON"
+
                 // Single static CPU backend for one ABI: smaller APK than
                 // GGML_CPU_ALL_VARIANTS/GGML_BACKEND_DL (which ship several
                 // dispatch-selected .so copies for runtime CPU detection).

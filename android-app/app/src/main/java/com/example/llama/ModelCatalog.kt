@@ -63,6 +63,15 @@ object ModelCatalog {
             hfRepo = "bartowski/Phi-3.5-mini-instruct-GGUF",
             filename = "Phi-3.5-mini-instruct-Q4_K_M.gguf"
         ),
+        ModelOption(
+            id = "smolvlm-256m",
+            displayName = "SmolVLM 256M Instruct (이미지 분석)",
+            sizeLabel = "~0.34GB, 모델+이미지 인식기 합산",
+            description = "사진을 보고 설명/질문에 답할 수 있는 초경량 비전 모델 — 글만 다루는 다른 모델보다 품질은 낮음",
+            hfRepo = "ggml-org/SmolVLM-256M-Instruct-GGUF",
+            filename = "SmolVLM-256M-Instruct-Q8_0.gguf",
+            mmprojFilename = "mmproj-SmolVLM-256M-Instruct-f16.gguf"
+        ),
     )
 
     const val DEFAULT_MODEL_ID = "qwen2.5-1.5b"

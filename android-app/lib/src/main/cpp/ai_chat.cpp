@@ -10,6 +10,8 @@
 #include "chat.h"
 #include "common.h"
 #include "llama.h"
+#include "mtmd.h"
+#include "mtmd-helper.h"
 
 template<class T>
 static std::string join(const std::vector<T> &values, const std::string &delim) {
@@ -38,6 +40,10 @@ static llama_context                    * g_context;
 static common_batch                       g_batch;
 static common_chat_templates_ptr          g_chat_templates;
 static common_sampler                   * g_sampler;
+// Vision/multimodal projector context (null until loadMultimodalProjector() succeeds, e.g. for
+// text-only models or before a vision model's mmproj file has been loaded). Freed and reset on
+// every unload() so a stale context from a previous model can never carry over to the next one.
+static mtmd_context                     * g_mtmd_ctx;
 
 extern "C"
 JNIEXPORT void JNICALL
@@ -70,6 +76,37 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_load(JNIEnv *env, jobject, jstr
         return 1;
     }
     g_model = model;
+    return 0;
+}
+
+/** Loads a vision-model's projector (mmproj) file, enabling image-bearing prompts. Must be
+ * called after a successful load()+prepare() of the paired text model: mtmd_init_from_file()
+ * needs g_model to already be resident. */
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_loadMultimodalProjector(JNIEnv *env, jobject, jstring jmmproj_path) {
+    if (!g_model) {
+        LOGe("%s: cannot load mmproj before a text model is loaded", __func__);
+        return 1;
+    }
+
+    const auto *mmproj_path = env->GetStringUTFChars(jmmproj_path, nullptr);
+    LOGd("%s: Loading mmproj from: \n%s\n", __func__, mmproj_path);
+
+    mtmd_context_params mparams = mtmd_context_params_default();
+    mparams.use_gpu = false; // matches the rest of this app: CPU-only, single static backend
+    mparams.n_threads = std::max(N_THREADS_MIN, std::min(N_THREADS_MAX,
+                                                  (int) sysconf(_SC_NPROCESSORS_ONLN) -
+                                                  N_THREADS_HEADROOM));
+    auto *ctx = mtmd_init_from_file(mmproj_path, g_model, mparams);
+    env->ReleaseStringUTFChars(jmmproj_path, mmproj_path);
+    if (!ctx) {
+        LOGe("%s: mtmd_init_from_file() returned null", __func__);
+        return 1;
+    }
+    // Defensive: should already be null (unload() clears it), but free any leftover rather than leak.
+    if (g_mtmd_ctx) { mtmd_free(g_mtmd_ctx); }
+    g_mtmd_ctx = ctx;
     return 0;
 }
 
@@ -478,6 +515,97 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_processUserPrompt(
     return 0;
 }
 
+/**
+ * Like processUserPrompt, but tokenizes+decodes an image alongside the text via libmtmd instead
+ * of the plain-text-only tokenize/decode path above. Requires loadMultimodalProjector() to have
+ * already succeeded (text-only models, or a vision model whose mmproj hasn't loaded yet, fail
+ * with return code 3).
+ */
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_processUserPromptWithImage(
+        JNIEnv *env,
+        jobject /*unused*/,
+        jstring juser_prompt,
+        jstring jimage_path,
+        jint n_predict
+) {
+    reset_short_term_states();
+
+    if (!g_mtmd_ctx) {
+        LOGe("%s: multimodal projector not loaded", __func__);
+        return 3;
+    }
+
+    const auto *user_prompt_raw = env->GetStringUTFChars(juser_prompt, nullptr);
+    const std::string user_prompt(user_prompt_raw);
+    env->ReleaseStringUTFChars(juser_prompt, user_prompt_raw);
+
+    const auto *image_path_raw = env->GetStringUTFChars(jimage_path, nullptr);
+    const std::string image_path(image_path_raw);
+    env->ReleaseStringUTFChars(jimage_path, image_path_raw);
+    LOGd("%s: User prompt with image received: \n%s\nimage: %s", __func__, user_prompt.c_str(), image_path.c_str());
+
+    // mtmd_tokenize() replaces this marker with the image's own chunk -- same idea as the plain
+    // text path's chat_add_and_format(), just with the media marker spliced into the user turn
+    // before formatting so the chat template wraps the whole thing (marker + question) as usual.
+    const std::string prompt_with_marker = std::string(mtmd_get_marker(g_mtmd_ctx)) + "\n" + user_prompt;
+
+    const bool has_chat_template = common_chat_templates_was_explicit(g_chat_templates.get());
+    const std::string formatted_user_prompt = has_chat_template
+        ? chat_add_and_format(ROLE_USER, prompt_with_marker)
+        : prompt_with_marker;
+
+    auto bitmap_wrapper = mtmd_helper_bitmap_init_from_file(
+            g_mtmd_ctx, image_path.c_str(), /* placeholder */ false, mtmd_helper_init_opt_default());
+    if (!bitmap_wrapper.bitmap) {
+        LOGe("%s: failed to load image bitmap: %s", __func__, image_path.c_str());
+        return 4;
+    }
+
+    mtmd_input_text input_text{};
+    input_text.text = formatted_user_prompt.c_str();
+    input_text.text_len = formatted_user_prompt.size();
+    input_text.add_special = has_chat_template;
+    input_text.parse_special = has_chat_template;
+
+    mtmd_input_chunks *chunks = mtmd_input_chunks_init();
+    const mtmd_bitmap *bitmaps[] = { bitmap_wrapper.bitmap };
+    const int32_t tok_result = mtmd_tokenize(g_mtmd_ctx, chunks, &input_text, bitmaps, 1);
+    if (tok_result != 0) {
+        LOGe("%s: mtmd_tokenize() failed: %d", __func__, tok_result);
+        mtmd_input_chunks_free(chunks);
+        mtmd_bitmap_free(bitmap_wrapper.bitmap);
+        return 5;
+    }
+
+    // Same conservative overflow guard decode_tokens_in_batches() relies on for the text-only
+    // path: mtmd_helper_eval_chunks() below has no knowledge of shift_context(), so this has to
+    // happen up front rather than mid-eval.
+    const auto n_new_tokens = (llama_pos) mtmd_helper_get_n_pos(chunks);
+    if (current_position + n_new_tokens >= DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM) {
+        LOGw("%s: Image+prompt won't fit into context! Shifting...", __func__);
+        shift_context();
+    }
+
+    llama_pos new_pos = current_position;
+    const int32_t eval_result = mtmd_helper_eval_chunks(
+            g_mtmd_ctx, g_context, chunks, current_position, /* seq_id */ 0, BATCH_SIZE,
+            /* logits_last */ true, &new_pos);
+    mtmd_input_chunks_free(chunks);
+    mtmd_bitmap_free(bitmap_wrapper.bitmap);
+    if (bitmap_wrapper.video_ctx) { mtmd_helper_video_free(bitmap_wrapper.video_ctx); }
+
+    if (eval_result != 0) {
+        LOGe("%s: mtmd_helper_eval_chunks() failed: %d", __func__, eval_result);
+        return 6;
+    }
+    current_position = new_pos;
+
+    stop_generation_position = current_position + n_predict;
+    return 0;
+}
+
 static bool is_valid_utf8(const char *string) {
     if (!string) { return true; }
 
@@ -578,6 +706,11 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_unload(JNIEnv * /*unused*/, job
     // Reset long-term & short-term states
     reset_long_term_states();
     reset_short_term_states();
+
+    // Free the vision/multimodal context *before* the model it references, and reset it here
+    // unconditionally so a text-only model (or a vision model switch) never inherits a stale
+    // mtmd context from whatever was loaded previously.
+    if (g_mtmd_ctx) { mtmd_free(g_mtmd_ctx); g_mtmd_ctx = nullptr; }
 
     // Free up resources
     common_sampler_free(g_sampler);

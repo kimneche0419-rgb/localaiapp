@@ -21,6 +21,19 @@ interface InferenceEngine {
     suspend fun loadModel(pathToModel: String)
 
     /**
+     * Loads a vision model's projector (mmproj) file, enabling [sendUserPromptWithImage]. Must be
+     * called after [loadModel] has succeeded for the paired text model. [visionReady] reflects
+     * whether this has completed successfully for the currently loaded model.
+     */
+    suspend fun loadMmproj(pathToMmproj: String)
+
+    /** Whether the currently loaded model can accept [sendUserPromptWithImage]: true only after
+     * [loadMmproj] has succeeded for *this* model. Reset to false by every [loadModel] call,
+     * including switching away from a vision model, so a stale flag from a previous model can
+     * never make an image-bearing prompt look supported when it isn't. */
+    val visionReady: Boolean
+
+    /**
      * Sends a system prompt to the loaded model
      */
     suspend fun setSystemPrompt(systemPrompt: String)
@@ -29,6 +42,16 @@ interface InferenceEngine {
      * Sends a user prompt to the loaded model and returns a Flow of generated tokens.
      */
     fun sendUserPrompt(message: String, predictLength: Int = DEFAULT_PREDICT_LENGTH): Flow<String>
+
+    /**
+     * Sends a user prompt together with an image file to a vision-capable model ([visionReady]
+     * must be true) and returns a Flow of generated tokens describing/answering about the image.
+     */
+    fun sendUserPromptWithImage(
+        message: String,
+        imagePath: String,
+        predictLength: Int = DEFAULT_PREDICT_LENGTH
+    ): Flow<String>
 
     /**
      * Runs a benchmark with the specified parameters.

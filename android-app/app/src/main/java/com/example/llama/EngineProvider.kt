@@ -29,6 +29,12 @@ object EngineProvider {
                 onProgress?.invoke(downloaded, total)
             }
             engine.loadModel(modelFile.path)
+            if (model.supportsVision) {
+                val mmprojFile = ModelDownloader.ensureMmprojDownloaded(modelsDir, model) { downloaded, total ->
+                    onProgress?.invoke(downloaded, total)
+                }
+                engine.loadMmproj(mmprojFile.path)
+            }
         }
         engine
     }

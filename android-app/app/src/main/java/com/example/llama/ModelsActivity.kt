@@ -57,6 +57,18 @@ class ModelsActivity : AppCompatActivity() {
                     }
                     runOnUiThread { adapter.notifyDataSetChanged() }
                 }
+                if (model.supportsVision) {
+                    ModelDownloader.ensureMmprojDownloaded(modelsDir, model) { downloaded, total ->
+                        val mb = downloaded / (1024 * 1024)
+                        progressLabel = if (total > 0) {
+                            val percent = (downloaded * 100 / total).toInt()
+                            "이미지 인식기 $percent% (${mb}MB/${total / (1024 * 1024)}MB)"
+                        } else {
+                            "이미지 인식기 ${mb}MB"
+                        }
+                        runOnUiThread { adapter.notifyDataSetChanged() }
+                    }
+                }
             }.onFailure { e ->
                 Toast.makeText(this@ModelsActivity, "다운로드 실패: ${e.message}", Toast.LENGTH_LONG).show()
             }
@@ -71,6 +83,9 @@ class ModelsActivity : AppCompatActivity() {
             runCatching {
                 val engine = AiChat.getInferenceEngine(applicationContext)
                 engine.loadModel(File(modelsDir, model.filename).path)
+                if (model.supportsVision) {
+                    engine.loadMmproj(File(modelsDir, model.mmprojFilename!!).path)
+                }
             }.onSuccess {
                 AppPreferences.setActiveModelId(this@ModelsActivity, model.id)
                 runOnUiThread {

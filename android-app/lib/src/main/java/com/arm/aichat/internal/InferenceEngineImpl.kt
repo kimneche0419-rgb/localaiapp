@@ -94,6 +94,9 @@ internal class InferenceEngineImpl private constructor(
     private external fun load(modelPath: String): Int
 
     @FastNative
+    private external fun loadMultimodalProjector(mmprojPath: String): Int
+
+    @FastNative
     private external fun prepare(): Int
 
     @FastNative
@@ -107,6 +110,9 @@ internal class InferenceEngineImpl private constructor(
 
     @FastNative
     private external fun processUserPrompt(userPrompt: String, predictLength: Int): Int
+
+    @FastNative
+    private external fun processUserPromptWithImage(userPrompt: String, imagePath: String, predictLength: Int): Int
 
     @FastNative
     private external fun generateNextToken(): String?
@@ -124,6 +130,10 @@ internal class InferenceEngineImpl private constructor(
     private var _readyForSystemPrompt = false
     @Volatile
     private var _cancelGeneration = false
+
+    @Volatile
+    override var visionReady: Boolean = false
+        private set
 
     /**
      * Single-threaded coroutine dispatcher & scope for LLama asynchronous operations
@@ -180,6 +190,9 @@ internal class InferenceEngineImpl private constructor(
                 // llama_model_free / common_sampler_free are all null-safe (delete-on-nullptr /
                 // explicit null check).
                 Log.i(TAG, "Unloading any previous model before loading...")
+                // unload() frees any mtmd context natively too -- mirror that here so a stale
+                // "vision ready" flag from the previous model can never survive the switch.
+                visionReady = false
                 unload()
 
                 Log.i(TAG, "Checking access to model file... \n$pathToModel")
@@ -209,6 +222,33 @@ internal class InferenceEngineImpl private constructor(
                 _state.value = InferenceEngine.State.Error(e)
                 throw e
             }
+        }
+
+    /**
+     * Loads a vision model's projector (mmproj) file. Must be called after [loadModel] has
+     * already succeeded for the paired text model -- native loadMultimodalProjector() needs the
+     * text model resident first.
+     */
+    override suspend fun loadMmproj(pathToMmproj: String) =
+        withContext(llamaDispatcher) {
+            check(_state.value is InferenceEngine.State.ModelReady) {
+                "Cannot load mmproj in ${_state.value.javaClass.simpleName}!"
+            }
+            File(pathToMmproj).let {
+                require(it.exists()) { "Mmproj file not found" }
+                require(it.isFile) { "Not a valid file" }
+                require(it.canRead()) { "Cannot read file" }
+            }
+
+            Log.i(TAG, "Loading mmproj... \n$pathToMmproj")
+            loadMultimodalProjector(pathToMmproj).let { result ->
+                if (result != 0) {
+                    throw IOException("Failed to load mmproj: $result")
+                }
+            }
+            visionReady = true
+            Log.i(TAG, "Mmproj loaded! Vision prompts enabled.")
+            Unit
         }
 
     /**
@@ -245,8 +285,41 @@ internal class InferenceEngineImpl private constructor(
     override fun sendUserPrompt(
         message: String,
         predictLength: Int,
-    ): Flow<String> = flow {
-        require(message.isNotEmpty()) { "User prompt discarded due to being empty!" }
+    ): Flow<String> = generationFlow(
+        validate = { require(message.isNotEmpty()) { "User prompt discarded due to being empty!" } },
+        process = { processUserPrompt(message, predictLength) }
+    )
+
+    /**
+     * Send a user prompt together with an image to a vision-capable model, which starts
+     * generating tokens in a [Flow]. Shares the exact same post-"process" generation loop as
+     * [sendUserPrompt] (see [generationFlow]) -- only the native tokenize+decode call differs.
+     */
+    override fun sendUserPromptWithImage(
+        message: String,
+        imagePath: String,
+        predictLength: Int,
+    ): Flow<String> = generationFlow(
+        validate = {
+            require(visionReady) { "Image prompt discarded: no vision model (mmproj) loaded!" }
+            File(imagePath).let {
+                require(it.exists() && it.isFile && it.canRead()) { "Image file not accessible: $imagePath" }
+            }
+        },
+        process = { processUserPromptWithImage(message, imagePath, predictLength) }
+    )
+
+    /**
+     * Shared "process then stream tokens" flow for both [sendUserPrompt] and
+     * [sendUserPromptWithImage]: the only difference between the two is the validation and which
+     * native call tokenizes+decodes the prompt into the KV cache ([process]); everything from
+     * there (generation loop, state transitions, cancellation/error handling) is identical.
+     * [validate] runs lazily inside the flow builder (not eagerly at call time) to match the
+     * original cold-flow semantics: errors surface on collection, on the flow's own dispatcher,
+     * exactly like every other failure path in this flow already does.
+     */
+    private fun generationFlow(validate: () -> Unit, process: () -> Int): Flow<String> = flow {
+        validate()
         check(_state.value is InferenceEngine.State.ModelReady) {
             "User prompt discarded due to: ${_state.value.javaClass.simpleName}"
         }
@@ -256,7 +329,7 @@ internal class InferenceEngineImpl private constructor(
             _readyForSystemPrompt = false
             _state.value = InferenceEngine.State.ProcessingUserPrompt
 
-            processUserPrompt(message, predictLength).let { result ->
+            process().let { result ->
                 if (result != 0) {
                     Log.e(TAG, "Failed to process user prompt: $result")
                     return@flow

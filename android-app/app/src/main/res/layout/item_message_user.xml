@@ -6,11 +6,26 @@
     android:layout_marginVertical="8dp"
     android:gravity="end">
 
-    <TextView
-        android:id="@+id/msg_content"
+    <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
+        android:orientation="vertical"
         android:background="@drawable/bg_user_message"
-        android:padding="12dp"
-        android:textColor="@android:color/white" />
+        android:padding="12dp">
+
+        <ImageView
+            android:id="@+id/msg_image"
+            android:layout_width="160dp"
+            android:layout_height="160dp"
+            android:layout_marginBottom="8dp"
+            android:scaleType="centerCrop"
+            android:visibility="gone"
+            android:contentDescription="첨부한 이미지" />
+
+        <TextView
+            android:id="@+id/msg_content"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="@android:color/white" />
+    </LinearLayout>
 </LinearLayout>

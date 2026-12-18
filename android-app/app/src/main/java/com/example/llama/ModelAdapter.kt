@@ -32,7 +32,8 @@ class ModelAdapter(
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         val model = models[position]
-        val isDownloaded = File(modelsDir, model.filename).exists()
+        val isDownloaded = File(modelsDir, model.filename).exists() &&
+            (model.mmprojFilename == null || File(modelsDir, model.mmprojFilename).exists())
         val isActive = model.id == activeModelId()
         val isDownloadingThis = model.id == downloadingId()
 
