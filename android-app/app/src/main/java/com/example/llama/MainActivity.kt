@@ -150,6 +150,24 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+
+        // Pick up messages a background service (ScreenActionService's screen-control commands,
+        // ScheduledTaskService's scheduled runs) appended to this same conversation's file while
+        // this Activity was paused -- e.g. the whole "switch away, let a screen command run,
+        // switch back" flow. Without this, `messages` stays the stale in-memory list from before
+        // the pause, and the next send() from here would call saveMessages() with that stale
+        // list, silently *overwriting the file* and erasing whatever the background service wrote
+        // -- a real data-loss bug, not just a display staleness one. onStop() below already
+        // cancels any in-flight generationJob (and its onCompletion still runs the save
+        // cooperatively), so by the time onResume runs there's no active stream this could race.
+        if (currentConversationId.isNotBlank() && generationJob?.isActive != true) {
+            lifecycleScope.launch {
+                val onDisk = ConversationStore.loadMessages(applicationContext, currentConversationId)
+                if (onDisk.size != messages.size || onDisk.lastOrNull()?.id != messages.lastOrNull()?.id) {
+                    switchToConversation(currentConversationId, onDisk)
+                }
+            }
+        }
     }
 
     private fun showPlusMenu(anchor: View) {
@@ -619,6 +637,7 @@ class MainActivity : AppCompatActivity() {
                 val intent = Intent(this@MainActivity, ScreenActionService::class.java).apply {
                     putExtra(ScreenActionService.EXTRA_ACTION_TYPE, actionType)
                     putExtra(ScreenActionService.EXTRA_PAYLOAD, payload)
+                    putExtra(ScreenActionService.EXTRA_DISPLAY_MESSAGE, userMsg)
                 }
                 ContextCompat.startForegroundService(this@MainActivity, intent)
                 return@also

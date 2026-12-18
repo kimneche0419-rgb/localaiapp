@@ -30,7 +30,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="켜면 채팅창에서 '화면 읽어줘', '확인 눌러줘', 'OOO라고 입력해줘' 같은 요청을 처리할 수 있어요. 요청했을 때만 동작하고, 백그라운드에서 혼자 움직이지 않아요."
+            android:text="켜면 채팅창에서 '화면 읽어줘', '확인 눌러줘', 'OOO라고 입력해줘', '카카오톡 열어줘', '홈으로 가줘', '아래로 스크롤해줘' 같은 요청을 처리할 수 있어요. 요청했을 때만 동작하고, 백그라운드에서 혼자 움직이지 않아요. 결제·송금·삭제처럼 되돌리기 어려운 동작은 누르기 전에 승인을 먼저 물어봐요."
             style="@style/TextAppearance.MaterialComponents.Caption" />
 
         <Button

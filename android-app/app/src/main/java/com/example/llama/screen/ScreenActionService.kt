@@ -70,6 +70,10 @@ class ScreenActionService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        // What the user actually typed, kept separate from payload (the value extracted out of
+        // it, e.g. just the app name or just the scroll direction) so the chat history shows
+        // the real command instead of a bare keyword like "HOME" or "down".
+        val displayMessage = intent.getStringExtra(EXTRA_DISPLAY_MESSAGE) ?: payload
 
         NotificationHelper.ensureChannel(this)
         startForeground(
@@ -85,7 +89,7 @@ class ScreenActionService : Service() {
                 // actually switches away, instead of risking the starvation a plain
                 // Activity-scoped delay would hit at exactly that moment.
                 delay(SCREEN_ACTION_DELAY_MS)
-                runAction(actionType, payload)
+                runAction(actionType, payload, displayMessage)
             } catch (e: Exception) {
                 Log.e(TAG, "Screen action '$actionType' failed", e)
             } finally {
@@ -96,12 +100,16 @@ class ScreenActionService : Service() {
         return START_NOT_STICKY
     }
 
-    private suspend fun runAction(actionType: String, payload: String) {
+    private suspend fun runAction(actionType: String, payload: String, displayMessage: String) {
         val service = AiAccessibilityService.instance
         val taskId = System.currentTimeMillis()
 
-        val (userMsg, result) = when (actionType) {
-            ACTION_TAP -> payload to (
+        // userMsg is always the real text the user typed (displayMessage), never the bare value
+        // extracted out of it for execution (payload) -- otherwise the chat history would show
+        // confusing fragments like "HOME" or "down" instead of "홈으로 가줘"/"아래로 스크롤해줘".
+        val userMsg = displayMessage
+        val result = when (actionType) {
+            ACTION_TAP ->
                 if (ScreenIntent.isSensitiveTapTarget(payload) && !requestConfirmation(payload)) {
                     "승인하지 않거나 응답이 없어 실행하지 않았어요."
                 } else if (service?.tapOnText(payload) == true) {
@@ -109,31 +117,27 @@ class ScreenActionService : Service() {
                 } else {
                     "'$payload'를 화면에서 찾지 못했어요."
                 }
-                )
-            ACTION_TYPE -> payload to (
+            ACTION_TYPE ->
                 if (service?.typeText(payload) == true) "'$payload' 입력했어요."
                 else "포커스된 입력칸을 찾지 못했어요. 먼저 입력칸을 탭해 주세요."
-                )
             ACTION_READ -> {
                 val dump = service?.dumpScreenText() ?: "(접근성 서비스가 꺼져 있어서 화면을 읽을 수 없음)"
                 val engine = EngineProvider.getReadyEngine(this)
                 val prompt = WebInfo.buildAugmentedPrompt(payload, dump)
                 val generated = StringBuilder()
                 engine.sendUserPrompt(prompt).collect { token -> generated.append(token) }
-                payload to generated.toString().ifBlank { "(응답 없음)" }
+                generated.toString().ifBlank { "(응답 없음)" }
             }
-            ACTION_OPEN_APP -> payload to openApp(payload)
-            ACTION_GLOBAL -> payload to (
+            ACTION_OPEN_APP -> openApp(payload)
+            ACTION_GLOBAL ->
                 if (service?.performGlobal(ScreenIntent.GlobalActionType.valueOf(payload)) == true) {
                     "실행했어요."
                 } else {
                     "접근성 서비스가 꺼져 있거나 실행하지 못했어요."
                 }
-                )
-            ACTION_SCROLL -> payload to (
+            ACTION_SCROLL ->
                 if (service?.scrollScreen(payload == "down") == true) "스크롤했어요."
                 else "스크롤할 수 있는 영역을 찾지 못했어요."
-                )
             else -> return
         }
 
@@ -197,6 +201,7 @@ class ScreenActionService : Service() {
         private const val SCREEN_ACTION_DELAY_MS = 3000L
         const val EXTRA_ACTION_TYPE = "action_type"
         const val EXTRA_PAYLOAD = "payload"
+        const val EXTRA_DISPLAY_MESSAGE = "display_message"
         const val ACTION_TAP = "tap"
         const val ACTION_TYPE = "type"
         const val ACTION_READ = "read"
