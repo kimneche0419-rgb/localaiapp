@@ -160,6 +160,8 @@ class MainActivity : AppCompatActivity() {
         menu.menu.add(0, 3, 0, "모델 목록")
         val styleOn = AppPreferences.getStyleProfile(this).isNotBlank()
         menu.menu.add(0, 4, 0, if (styleOn) "답변 스타일 설정 (적용 중)" else "답변 스타일 설정")
+        val folderOn = FileAccess.hasWorkingFolder(this)
+        menu.menu.add(0, 5, 0, if (folderOn) "파일 만들기/수정" else "파일 폴더 연결하기")
         menu.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> attachmentPicker.launch(arrayOf("*/*"))
@@ -173,6 +175,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 3 -> startActivity(Intent(this, ModelsActivity::class.java))
                 4 -> showStyleProfileDialog()
+                5 -> showFileCreateDialog()
             }
             true
         }
@@ -201,6 +204,120 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("취소", null)
             .show()
+    }
+
+    /** The user picks exactly one folder (SAF directory tree) the AI is allowed to create/modify
+     * files in from then on -- scoped file access, not whole-device storage access. Launching
+     * the dialog is deferred until the folder grant completes, since the file dialog needs
+     * [FileAccess.hasWorkingFolder] to be true. */
+    private val folderPicker = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        contentResolver.takePersistableUriPermission(
+            uri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        )
+        AppPreferences.setWorkingFolderUri(this, uri.toString())
+        Toast.makeText(this, "작업 폴더를 연결했어요", Toast.LENGTH_SHORT).show()
+        showFileCreateDialog()
+    }
+
+    /**
+     * Dialog to create or overwrite a file in the user-granted working folder, either with text
+     * the user types directly or with text the model generates from a topic the user gives it.
+     * No approval-card confirmation here (unlike sensitive screen taps): picking "파일 만들기/수정"
+     * from the menu and filling in a filename is already a deliberate, explicit action, so an
+     * extra confirmation step on top would just be friction without adding real safety.
+     */
+    private fun showFileCreateDialog() {
+        if (!FileAccess.hasWorkingFolder(this)) {
+            Toast.makeText(this, "먼저 파일을 저장할 폴더를 선택해 주세요", Toast.LENGTH_LONG).show()
+            folderPicker.launch(null)
+            return
+        }
+
+        val layout = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 0)
+        }
+        val fileNameInput = android.widget.EditText(this).apply {
+            hint = "파일명 (예: memo.txt)"
+        }
+        val modeGroup = android.widget.RadioGroup(this).apply { orientation = android.widget.LinearLayout.HORIZONTAL }
+        val directRadio = android.widget.RadioButton(this).apply {
+            text = "직접 입력"; isChecked = true; id = android.view.View.generateViewId()
+        }
+        val aiRadio = android.widget.RadioButton(this).apply { text = "AI가 작성"; id = android.view.View.generateViewId() }
+        modeGroup.addView(directRadio)
+        modeGroup.addView(aiRadio)
+        val contentInput = android.widget.EditText(this).apply {
+            hint = "직접 입력 모드: 이 내용 그대로 저장\nAI가 작성 모드: 이 내용을 주제로 AI가 작성"
+            minLines = 4
+            gravity = android.view.Gravity.TOP
+        }
+        layout.addView(fileNameInput)
+        layout.addView(modeGroup)
+        layout.addView(contentInput)
+
+        AlertDialog.Builder(this)
+            .setTitle("파일 만들기/수정")
+            .setView(layout)
+            .setPositiveButton("저장") { _, _ ->
+                val fileName = fileNameInput.text.toString().trim()
+                val text = contentInput.text.toString()
+                if (fileName.isEmpty()) {
+                    Toast.makeText(this, "파일명을 입력해 주세요", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                if (aiRadio.isChecked) {
+                    writeFileWithAiGeneratedContent(fileName, text)
+                } else {
+                    reportFileWriteResult(FileAccess.writeFile(this, fileName, text))
+                }
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    /** AI-authored file write: generates content from [topic] with the loaded model, then saves
+     * it, then logs the request+result into chat history the same way screen actions do -- this
+     * path is the AI actually deciding file content, unlike the direct-input path above, so it
+     * gets the same activity-log treatment as other AI-initiated actions for transparency. */
+    private fun writeFileWithAiGeneratedContent(fileName: String, topic: String) {
+        if (!isModelReady) {
+            Toast.makeText(this, "모델이 아직 준비되지 않았어요", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val userMsg = "'$fileName' 파일에 쓸 내용 작성 요청: $topic"
+        Toast.makeText(this, "AI가 '$fileName' 내용을 작성하고 있어요...", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch(Dispatchers.Default) {
+            val generated = StringBuilder()
+            runCatching {
+                engine.sendUserPrompt(topic.ifBlank { "'$fileName' 파일에 어울리는 내용을 간단히 작성해줘" })
+                    .collect { token -> generated.append(token) }
+            }
+            val content = generated.toString().ifBlank { "(생성된 내용 없음)" }
+            val writeResult = FileAccess.writeFile(this@MainActivity, fileName, content)
+            withContext(Dispatchers.Main) { reportFileWriteResult(writeResult) }
+
+            val resultMsg = describeFileWriteResult(writeResult)
+            val conversation = ConversationStore.getOrCreateActive(this@MainActivity)
+            val history = ConversationStore.loadMessages(this@MainActivity, conversation.id).toMutableList()
+            history.add(Message(UUID.randomUUID().toString(), userMsg, true))
+            history.add(Message(UUID.randomUUID().toString(), "$resultMsg\n\n$content", false))
+            ConversationStore.saveMessages(this@MainActivity, conversation.id, history)
+        }
+    }
+
+    private fun reportFileWriteResult(result: FileAccess.WriteResult) {
+        Toast.makeText(this, describeFileWriteResult(result), Toast.LENGTH_LONG).show()
+    }
+
+    private fun describeFileWriteResult(result: FileAccess.WriteResult): String = when (result) {
+        is FileAccess.WriteResult.Success -> "'${result.fileName}' 저장했어요 (${result.bytesWritten} bytes)"
+        FileAccess.WriteResult.NoFolderGranted -> "작업 폴더가 연결되지 않았어요."
+        is FileAccess.WriteResult.Error -> "저장 실패: ${result.message}"
     }
 
     private val attachmentPicker = registerForActivityResult(
@@ -478,11 +595,17 @@ class MainActivity : AppCompatActivity() {
                     is ScreenIntent.Action.Tap -> ScreenActionService.ACTION_TAP
                     is ScreenIntent.Action.Type -> ScreenActionService.ACTION_TYPE
                     ScreenIntent.Action.Read -> ScreenActionService.ACTION_READ
+                    is ScreenIntent.Action.OpenApp -> ScreenActionService.ACTION_OPEN_APP
+                    is ScreenIntent.Action.Global -> ScreenActionService.ACTION_GLOBAL
+                    is ScreenIntent.Action.Scroll -> ScreenActionService.ACTION_SCROLL
                 }
                 val payload = when (screenAction) {
                     is ScreenIntent.Action.Tap -> screenAction.target
                     is ScreenIntent.Action.Type -> screenAction.text
                     ScreenIntent.Action.Read -> userMsg
+                    is ScreenIntent.Action.OpenApp -> screenAction.appName
+                    is ScreenIntent.Action.Global -> screenAction.type.name
+                    is ScreenIntent.Action.Scroll -> if (screenAction.down) "down" else "up"
                 }
                 Toast.makeText(
                     this,

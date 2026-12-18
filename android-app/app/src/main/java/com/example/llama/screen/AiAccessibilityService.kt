@@ -112,6 +112,42 @@ class AiAccessibilityService : AccessibilityService() {
         return result
     }
 
+    /** Back/home/recents/notifications -- the same system-level actions a physical button or
+     * gesture would trigger, available via [AccessibilityService.performGlobalAction] regardless
+     * of which app is in the foreground. */
+    fun performGlobal(type: ScreenIntent.GlobalActionType): Boolean {
+        val action = when (type) {
+            ScreenIntent.GlobalActionType.BACK -> GLOBAL_ACTION_BACK
+            ScreenIntent.GlobalActionType.HOME -> GLOBAL_ACTION_HOME
+            ScreenIntent.GlobalActionType.RECENTS -> GLOBAL_ACTION_RECENTS
+            ScreenIntent.GlobalActionType.NOTIFICATIONS -> GLOBAL_ACTION_NOTIFICATIONS
+        }
+        return performGlobalAction(action)
+    }
+
+    /** Scrolls the first scrollable element found in the current foreground app. */
+    fun scrollScreen(down: Boolean): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val target = findScrollable(root)
+        root.recycle()
+        val node = target ?: return false
+        val action = if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        val result = node.performAction(action)
+        node.recycle()
+        return result
+    }
+
+    private fun findScrollable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (node.isScrollable) return AccessibilityNodeInfo.obtain(node)
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findScrollable(child)
+            child.recycle()
+            if (found != null) return found
+        }
+        return null
+    }
+
     companion object {
         var instance: AiAccessibilityService? = null
             private set

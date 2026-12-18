@@ -122,6 +122,18 @@ class ScreenActionService : Service() {
                 engine.sendUserPrompt(prompt).collect { token -> generated.append(token) }
                 payload to generated.toString().ifBlank { "(응답 없음)" }
             }
+            ACTION_OPEN_APP -> payload to openApp(payload)
+            ACTION_GLOBAL -> payload to (
+                if (service?.performGlobal(ScreenIntent.GlobalActionType.valueOf(payload)) == true) {
+                    "실행했어요."
+                } else {
+                    "접근성 서비스가 꺼져 있거나 실행하지 못했어요."
+                }
+                )
+            ACTION_SCROLL -> payload to (
+                if (service?.scrollScreen(payload == "down") == true) "스크롤했어요."
+                else "스크롤할 수 있는 영역을 찾지 못했어요."
+                )
             else -> return
         }
 
@@ -153,6 +165,25 @@ class ScreenActionService : Service() {
         }
     }
 
+    /**
+     * Resolves [appName] against installed launcher apps and starts it. Uses a `<queries>`
+     * manifest declaration (not the much broader QUERY_ALL_PACKAGES permission) to see launcher
+     * activities on Android 11+'s package-visibility-restricted model -- the minimal, standard
+     * way to "see what's installed to launch it by name" without requesting full package list
+     * visibility.
+     */
+    private fun openApp(appName: String): String {
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val match = packageManager.queryIntentActivities(launcherIntent, 0)
+            .firstOrNull { it.loadLabel(packageManager).toString().contains(appName, ignoreCase = true) }
+            ?: return "'$appName' 앱을 찾지 못했어요."
+        val launch = packageManager.getLaunchIntentForPackage(match.activityInfo.packageName)
+            ?: return "'$appName'을(를) 실행하지 못했어요."
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivity(launch)
+        return "'${match.loadLabel(packageManager)}' 열었어요."
+    }
+
     override fun onDestroy() {
         unregisterReceiver(confirmationReceiver)
         scope.cancel()
@@ -169,5 +200,8 @@ class ScreenActionService : Service() {
         const val ACTION_TAP = "tap"
         const val ACTION_TYPE = "type"
         const val ACTION_READ = "read"
+        const val ACTION_OPEN_APP = "open_app"
+        const val ACTION_GLOBAL = "global"
+        const val ACTION_SCROLL = "scroll"
     }
 }

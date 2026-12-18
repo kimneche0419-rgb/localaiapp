@@ -9,6 +9,7 @@ object AppPreferences {
     private const val KEY_ACTIVE_MODEL_ID = "active_model_id"
     private const val KEY_WEB_CRAWLING_ENABLED = "web_crawling_enabled"
     private const val KEY_STYLE_PROFILE = "style_profile"
+    private const val KEY_WORKING_FOLDER_URI = "working_folder_uri"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -35,5 +36,15 @@ object AppPreferences {
 
     fun setStyleProfile(context: Context, style: String) {
         prefs(context).edit().putString(KEY_STYLE_PROFILE, style).apply()
+    }
+
+    /** The user-granted folder (via SAF's OpenDocumentTree) the AI is allowed to create/modify
+     * files in. Null means no folder has been granted yet -- the AI never gets broader
+     * filesystem access than this one user-chosen directory. */
+    fun getWorkingFolderUri(context: Context): String? =
+        prefs(context).getString(KEY_WORKING_FOLDER_URI, null)
+
+    fun setWorkingFolderUri(context: Context, uri: String) {
+        prefs(context).edit().putString(KEY_WORKING_FOLDER_URI, uri).apply()
     }
 }
