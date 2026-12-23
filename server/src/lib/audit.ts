@@ -1,10 +1,11 @@
-import { supabaseService } from "@/lib/supabase/server";
+import { query } from "@/lib/db";
 
 /**
  * Writes a record of a credential use to the append-only audit log, synchronously BEFORE the
  * credential is actually used -- mirroring pickle-com/credential-enclave's "a node records a use
- * before the use" principle. Throws (and the caller must not proceed to use the token) if the
- * write itself fails, so a credential is never used without a confirmed log entry first.
+ * before the use" principle. If the insert itself throws, it propagates here and the caller must
+ * not proceed to use the token, so a credential is never used without a confirmed log entry
+ * first.
  */
 export async function recordAccessBeforeUse(params: {
   userId: string;
@@ -12,15 +13,8 @@ export async function recordAccessBeforeUse(params: {
   action: string;
   detail?: Record<string, unknown>;
 }): Promise<void> {
-  const { error } = await supabaseService()
-    .from("credential_access_log")
-    .insert({
-      user_id: params.userId,
-      connection_id: params.connectionId,
-      action: params.action,
-      detail: params.detail ?? {},
-    });
-  if (error) {
-    throw new Error(`Failed to write audit log before credential use: ${error.message}`);
-  }
+  await query(
+    "insert into credential_access_log (user_id, connection_id, action, detail) values ($1, $2, $3, $4)",
+    [params.userId, params.connectionId, params.action, JSON.stringify(params.detail ?? {})]
+  );
 }

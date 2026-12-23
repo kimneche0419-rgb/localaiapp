@@ -1,10 +1,7 @@
 import { redirect } from "next/navigation";
-import { supabaseForUser } from "@/lib/supabase/server";
+import { getSessionUser } from "@/lib/session";
 
 export default async function Home() {
-  const supabase = await supabaseForUser();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   redirect(user ? "/connect/google" : "/login");
 }

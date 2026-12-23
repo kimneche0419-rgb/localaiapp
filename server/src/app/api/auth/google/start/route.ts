@@ -2,20 +2,10 @@ import { NextResponse } from "next/server";
 import { randomBytes } from "crypto";
 import { cookies } from "next/headers";
 import { googleOAuthClient, GOOGLE_SCOPES } from "@/lib/google-oauth";
-import { supabaseForUser } from "@/lib/supabase/server";
 
-/** Starts the "connect Google Calendar" flow. Requires the user to already be signed in to this
- * app (via Supabase Auth, e.g. email/magic-link) -- this is a *second*, separate OAuth grant on
- * top of that, specifically for Calendar access, not a login mechanism itself. */
+/** Starts the combined "sign in + connect Google Calendar" flow -- there's no separate login
+ * step before this one; signing in with Google *is* how an account is created/recognized here. */
 export async function GET() {
-  const supabase = await supabaseForUser();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.redirect(new URL("/login?next=/connect/google", process.env.APP_URL));
-  }
-
   // CSRF/state binding: a random value stored in an httpOnly cookie, checked again in the
   // callback. Without this, an attacker could trick a signed-in user into completing someone
   // else's OAuth flow (an open-redirect-style account-linking attack).
