@@ -754,6 +754,8 @@ class MainActivity : AppCompatActivity() {
                                 WebInfo.buildAugmentedPrompt(userMsg, WebInfo.fetchNews(intent.topic))
                             is WebInfo.Intent.Search ->
                                 WebInfo.buildAugmentedPrompt(userMsg, WebInfo.fetchSearch(intent.query))
+                            is WebInfo.Intent.Stock ->
+                                WebInfo.buildAugmentedPrompt(userMsg, WebInfo.fetchStock(intent.symbol))
                             null -> userMsg
                         }
                         else -> userMsg

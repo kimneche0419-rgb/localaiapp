@@ -24,9 +24,14 @@ object WebInfo {
 
     private val weatherKeywords = listOf("날씨", "weather", "기온", "온도")
     private val newsKeywords = listOf("뉴스", "news", "기사", "속보")
+    // Checked before searchKeywords below: "주가"/"시세" would otherwise also match the generic
+    // "알려줘" search trigger and fall through to the Wikipedia-backed general search, which has
+    // no live price data at all.
+    private val stockKeywords = listOf("주가", "주식", "stock", "증시", "시세")
     private val searchKeywords = listOf("검색", "찾아줘", "알려줘", "search", "구글", "크롤링", "crawl")
     private val stopWords = listOf(
         "날씨", "weather", "기온", "온도", "뉴스", "news", "기사", "속보",
+        "주가", "주식", "stock", "증시", "시세",
         "검색", "찾아줘", "알려줘", "search", "구글", "크롤링", "crawl",
         "관련", "어때", "어떄", "오늘", "오늘자", "현재", "지금", "좀", "알려", "줘", "해줘", "주세요",
         "은", "는", "이", "가", "의", "을", "를",
@@ -38,6 +43,7 @@ object WebInfo {
         data class Weather(val location: String) : Intent()
         data class News(val topic: String) : Intent()
         data class Search(val query: String) : Intent()
+        data class Stock(val symbol: String) : Intent()
     }
 
     fun detectIntent(message: String): Intent? {
@@ -45,13 +51,14 @@ object WebInfo {
         return when {
             weatherKeywords.any { lower.contains(it) } -> Intent.Weather(extractSubject(message))
             newsKeywords.any { lower.contains(it) } -> Intent.News(extractSubject(message))
+            stockKeywords.any { lower.contains(it) } -> Intent.Stock(extractSubject(message))
             searchKeywords.any { lower.contains(it) } -> Intent.Search(extractSubject(message))
             else -> null
         }
     }
 
     private val trailingParticles = listOf("를", "을", "은", "는", "이", "가", "의")
-    private val intentKeywords = (weatherKeywords + newsKeywords + searchKeywords)
+    private val intentKeywords = (weatherKeywords + newsKeywords + stockKeywords + searchKeywords)
         .sortedByDescending { it.length } // longer matches first, e.g. "날씨" before any 1-char overlap
 
     private fun extractSubject(message: String): String =
@@ -128,6 +135,54 @@ object WebInfo {
             }
         }.onFailure { Log.w(TAG, "fetchNews failed", it) }
             .getOrDefault("뉴스를 가져오지 못했습니다.")
+    }
+
+    // A handful of the most commonly asked-about Korean tickers, so "삼성전자 주가" works without
+    // the user ever typing a ticker code. Anything not in this map falls through to Yahoo Finance
+    // in [fetchStock] below, which covers every US ticker (and still works for an unmapped Korean
+    // company if the user types its 6-digit KRX code directly, e.g. "005930.KS").
+    private val koreanTickers = mapOf(
+        "삼성전자" to "005930", "sk하이닉스" to "000660", "네이버" to "035420", "naver" to "035420",
+        "카카오" to "035720", "현대차" to "005380", "기아" to "000270", "lg에너지솔루션" to "373220",
+        "삼성바이오로직스" to "207940", "셀트리온" to "068270", "posco홀딩스" to "005490",
+        "삼성sdi" to "006400", "lg화학" to "051910", "kb금융" to "105560", "신한지주" to "055550",
+        "현대모비스" to "012330", "한화에어로스페이스" to "012450"
+    )
+
+    /** Live stock price via Naver Finance (for mapped Korean tickers) or Yahoo Finance (for
+     * anything else, including raw ticker symbols like "AAPL" or "005930.KS"). No API key. */
+    suspend fun fetchStock(symbol: String): String = withContext(Dispatchers.IO) {
+        if (symbol.isBlank()) return@withContext "종목명을 알려주세요."
+        val krCode = koreanTickers[symbol.lowercase().replace(" ", "")]
+        runCatching {
+            if (krCode != null) fetchKoreanStock(krCode) else fetchYahooStock(symbol)
+        }.onFailure { Log.w(TAG, "fetchStock failed for '$symbol'", it) }
+            .getOrDefault("\"$symbol\" 주가 정보를 가져오지 못했습니다.")
+    }
+
+    private fun fetchKoreanStock(code: String): String {
+        val url = URL("https://polling.finance.naver.com/api/realtime/domestic/stock/$code")
+        val data = JSONObject(get(url, userAgent = "Mozilla/5.0"))
+            .getJSONArray("datas").getJSONObject(0)
+        val name = data.getString("stockName")
+        val price = data.getString("closePrice")
+        val diff = data.getString("compareToPreviousClosePrice")
+        val direction = data.getJSONObject("compareToPreviousPrice").getString("text")
+        val ratio = data.getString("fluctuationsRatio")
+        return "$name: ${price}원 ($direction $diff, ${ratio}%)"
+    }
+
+    private fun fetchYahooStock(symbol: String): String {
+        val encoded = URLEncoder.encode(symbol, "UTF-8")
+        val url = URL("https://query1.finance.yahoo.com/v8/finance/chart/$encoded")
+        val meta = JSONObject(get(url, userAgent = "Mozilla/5.0"))
+            .getJSONObject("chart").getJSONArray("result").getJSONObject(0).getJSONObject("meta")
+        val name = meta.optString("longName", meta.optString("symbol", symbol))
+        val price = meta.getDouble("regularMarketPrice")
+        val changePercent = meta.optDouble("regularMarketChangePercent", 0.0)
+        val currency = meta.optString("currency", "")
+        val direction = if (changePercent >= 0) "상승" else "하락"
+        return "$name: $price $currency ($direction ${"%.2f".format(Math.abs(changePercent))}%)"
     }
 
     /**

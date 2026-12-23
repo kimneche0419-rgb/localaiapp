@@ -65,6 +65,8 @@ class ScheduledTaskService : Service() {
                 WebInfo.buildAugmentedPrompt(task.prompt, WebInfo.fetchNews(intent.topic))
             is WebInfo.Intent.Search ->
                 WebInfo.buildAugmentedPrompt(task.prompt, WebInfo.fetchSearch(intent.query))
+            is WebInfo.Intent.Stock ->
+                WebInfo.buildAugmentedPrompt(task.prompt, WebInfo.fetchStock(intent.symbol))
             null -> task.prompt
         }
 
