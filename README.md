@@ -47,7 +47,10 @@ localaiapp/
 ├── .github/workflows/release.yml  # 태그 push -> Android APK 빌드 -> GitHub Release 첨부
 ├── llama.cpp/                      # git submodule (Android/iOS 둘 다 여기 링크)
 ├── android-app/                    # Android 프로젝트 (자세한 내용은 이 안의 README)
-└── ios-app/                        # iOS 프로젝트, 빌드 미검증 (자세한 내용은 이 안의 README)
+├── ios-app/                        # iOS 프로젝트, 빌드 미검증 (자세한 내용은 이 안의 README)
+└── server/                         # 선택적 하이브리드 백엔드: 계정 로그인이 필요한 작업 전용
+                                     # (Next.js + Supabase, OAuth 연동). 로컬 앱은 서버 없이도 완전히
+                                     # 동작함 — 자세한 내용은 server/README.md
 ```
 
 ## 주요 기능 (Android/iOS 공통)
@@ -61,3 +64,9 @@ localaiapp/
   시각에 자동 실행돼 결과를 알림으로 받음 (앱이 꺼져 있어도 동작, 재부팅해도 다시 등록됨)
 
 자세한 내용은 [android-app/README.md](android-app/README.md), [ios-app/README.md](ios-app/README.md).
+
+## 서버 (선택 사항, `server/`)
+로컬 앱만으로는 할 수 없는 일 — "내 구글 캘린더 읽어줘"처럼 **제3자 계정 로그인이 필요한 작업** —
+을 위한 별도 백엔드. 자격증명은 일반 테이블이 아니라 암호화된 vault에만 저장하고, 쓰기 전에 먼저
+접근 기록을 남기는 구조 (자세한 설계 근거와 한계는 [server/README.md](server/README.md)). 계정
+생성·OAuth 클라이언트 등록 등 사람이 직접 해야 하는 단계도 그 안에 정리돼 있음.
