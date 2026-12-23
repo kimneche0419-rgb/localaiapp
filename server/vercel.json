@@ -1,0 +1,14 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "schedules": {
+    "dispatch-actions": {
+      "schedule": "*/15 * * * *",
+      "function": "api/dispatch-actions"
+    }
+  },
+  "functions": {
+    "src/app/api/dispatch-actions/route.ts": {
+      "experimentalTriggers": [{ "type": "schedule/v1beta" }]
+    }
+  }
+}

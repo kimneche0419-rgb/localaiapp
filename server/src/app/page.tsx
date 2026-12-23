@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
-import { getSessionUser } from "@/lib/session";
+import { auth } from "@clerk/nextjs/server";
 
 export default async function Home() {
-  const user = await getSessionUser();
-  redirect(user ? "/connect/kakao" : "/login");
+  const { userId } = await auth();
+  redirect(userId ? "/dashboard" : "/sign-in");
 }

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { ClerkProvider } from "@clerk/nextjs";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 
@@ -14,13 +15,15 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "AiChat Server",
-  description: "Optional hybrid backend for OAuth-gated tasks (e.g. Google Calendar) alongside the local-only AiChat app.",
+  description: "Server-side scheduled actions dispatched as push to the local AiChat app.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`${geistSans.variable} ${geistMono.variable}`}>
-      <body>{children}</body>
-    </html>
+    <ClerkProvider>
+      <html lang="ko" className={`${geistSans.variable} ${geistMono.variable}`}>
+        <body>{children}</body>
+      </html>
+    </ClerkProvider>
   );
 }
