@@ -35,6 +35,13 @@ service and is far less reliable; payment/card storage is subject to PCI-DSS and
 regulation (전자금융거래법) that a hobby project should not casually take on. Add them later as
 their own explicitly-scoped pieces of work, not folded into this one.
 
+## Current deployment
+
+Live at **https://aichat-hybrid-server.vercel.app** (Vercel project `aichat-hybrid-server`,
+deployed via `vercel deploy --prod` from this directory). `/login` is reachable right now; the
+root page and the Google-connect flow will 500 until the Supabase/Google env vars below are set
+(`vercel env add <NAME> production`, then `vercel deploy --prod` again to pick them up).
+
 ## What you need to set up yourself
 
 I (the assistant) cannot create accounts, register OAuth clients, or accept terms of service on
@@ -64,24 +71,23 @@ placeholder env vars.
    requires Google's verification review (takes days, needs a privacy policy URL, etc.) — fine to
    defer until you have real users beyond yourself.
 4. **APIs & Services → Credentials → Create Credentials → OAuth client ID**, type **Web
-   application**. Add an **Authorized redirect URI**: `https://<your-vercel-domain>/api/auth/google/callback`
+   application**. Add an **Authorized redirect URI**: `https://aichat-hybrid-server.vercel.app/api/auth/google/callback`
    (and `http://localhost:3000/api/auth/google/callback` for local dev).
 5. Copy the **Client ID** and **Client secret** into `.env.local` as `GOOGLE_CLIENT_ID` /
    `GOOGLE_CLIENT_SECRET`.
 
 ### 3. Deploy
 
+The Vercel project (`aichat-hybrid-server`) is already created and deployed, `APP_URL` and
+`GOOGLE_REDIRECT_URI` are already set. Only the Supabase/Google secrets are missing:
+
 ```bash
 cd server
-npm install
-vercel link        # first time: creates/links a Vercel project
-vercel env add NEXT_PUBLIC_SUPABASE_URL
-vercel env add NEXT_PUBLIC_SUPABASE_ANON_KEY
-vercel env add SUPABASE_SERVICE_ROLE_KEY
-vercel env add GOOGLE_CLIENT_ID
-vercel env add GOOGLE_CLIENT_SECRET
-vercel env add GOOGLE_REDIRECT_URI   # https://<your-domain>/api/auth/google/callback
-vercel env add APP_URL               # https://<your-domain>
+vercel env add NEXT_PUBLIC_SUPABASE_URL production
+vercel env add NEXT_PUBLIC_SUPABASE_ANON_KEY production
+vercel env add SUPABASE_SERVICE_ROLE_KEY production
+vercel env add GOOGLE_CLIENT_ID production
+vercel env add GOOGLE_CLIENT_SECRET production
 vercel deploy --prod
 ```
 
