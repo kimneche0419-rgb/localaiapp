@@ -21,13 +21,13 @@ export async function createSession(userId: string): Promise<string> {
   return token;
 }
 
-export type SessionUser = { id: string; email: string; name: string | null };
+export type SessionUser = { id: string; name: string | null };
 
 export async function getSessionUser(): Promise<SessionUser | null> {
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
   if (!token) return null;
   const { rows } = await query<SessionUser>(
-    `select u.id, u.email, u.name
+    `select u.id, u.name
      from sessions s join users u on u.id = s.user_id
      where s.token_hash = $1 and s.expires_at > now()`,
     [hashToken(token)]

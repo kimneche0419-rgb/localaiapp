@@ -66,7 +66,7 @@ localaiapp/
 자세한 내용은 [android-app/README.md](android-app/README.md), [ios-app/README.md](ios-app/README.md).
 
 ## 서버 (선택 사항, `server/`)
-로컬 앱만으로는 할 수 없는 일 — "내 구글 캘린더 읽어줘"처럼 **제3자 계정 로그인이 필요한 작업** —
+로컬 앱만으로는 할 수 없는 일 — "내 카카오 톡캘린더 읽어줘"처럼 **제3자 계정 로그인이 필요한 작업** —
 을 위한 별도 백엔드. 자격증명은 일반 테이블이 아니라 암호화된 vault에만 저장하고, 쓰기 전에 먼저
 접근 기록을 남기는 구조 (자세한 설계 근거와 한계는 [server/README.md](server/README.md)). 계정
 생성·OAuth 클라이언트 등록 등 사람이 직접 해야 하는 단계도 그 안에 정리돼 있음.

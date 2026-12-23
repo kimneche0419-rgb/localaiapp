@@ -3,16 +3,16 @@ import { cookies } from "next/headers";
 import { getSessionUser } from "@/lib/session";
 import { query } from "@/lib/db";
 
-type CalendarEvent = { id: string; summary?: string; start?: { dateTime?: string; date?: string } };
+type CalendarEvent = { id: string; title?: string; time?: { start_at?: string; all_day?: boolean } };
 type AccessLogRow = { action: string; created_at: string };
 type ConnectionRow = { id: string; scopes: string[]; expires_at: string | null; created_at: string };
 
-export default async function ConnectGooglePage() {
+export default async function ConnectKakaoPage() {
   const user = await getSessionUser();
   if (!user) redirect("/login");
 
   const { rows: connRows } = await query<ConnectionRow>(
-    "select id, scopes, expires_at, created_at from oauth_connections where user_id = $1 and provider = 'google'",
+    "select id, scopes, expires_at, created_at from oauth_connections where user_id = $1 and provider = 'kakao'",
     [user.id]
   );
   const connection = connRows[0];
@@ -36,19 +36,19 @@ export default async function ConnectGooglePage() {
 
   return (
     <main style={{ padding: 32, maxWidth: 640 }}>
-      <h1>{user.name ?? user.email}님 환영합니다</h1>
-      <h2>Google 캘린더 연결</h2>
+      <h1>{user.name ?? "사용자"}님 환영합니다</h1>
+      <h2>카카오 톡캘린더 연결</h2>
       {!connection ? (
-        <a href="/api/auth/google/start">
-          <button style={{ padding: "8px 16px" }}>Google 캘린더 연결하기</button>
+        <a href="/api/auth/kakao/start">
+          <button style={{ padding: "8px 16px" }}>톡캘린더 연결하기</button>
         </a>
       ) : (
         <>
           <p>✅ 연결됨 ({connection.scopes.join(", ")})</p>
-          <h3>다가오는 일정</h3>
+          <h3>다가오는 일정 (30일 이내)</h3>
           <ul>
             {events.map((e) => (
-              <li key={e.id}>{e.summary ?? "(제목 없음)"} — {e.start?.dateTime ?? e.start?.date}</li>
+              <li key={e.id}>{e.title ?? "(제목 없음)"} — {e.time?.start_at}</li>
             ))}
           </ul>
         </>

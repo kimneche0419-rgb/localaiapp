@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
-import { google } from "googleapis";
-import { googleOAuthClient } from "@/lib/google-oauth";
+import { KakaoApiError, listKakaoCalendarEvents, refreshKakaoToken } from "@/lib/kakao-oauth";
 import { query } from "@/lib/db";
 import { encryptToken, decryptToken } from "@/lib/crypto";
 import { recordAccessBeforeUse } from "@/lib/audit";
@@ -23,12 +22,12 @@ export async function GET() {
 
   const { rows } = await query<Connection>(
     `select id, access_token_encrypted, refresh_token_encrypted
-     from oauth_connections where user_id = $1 and provider = 'google'`,
+     from oauth_connections where user_id = $1 and provider = 'kakao'`,
     [user.id]
   );
   const connection = rows[0];
   if (!connection) {
-    return NextResponse.json({ error: "google_not_connected" }, { status: 404 });
+    return NextResponse.json({ error: "kakao_not_connected" }, { status: 404 });
   }
 
   // Audit log write happens before any token is read or used, and the request is aborted if it
@@ -40,51 +39,37 @@ export async function GET() {
   });
 
   const accessToken = await decryptToken(connection.access_token_encrypted);
-  const oauth2Client = googleOAuthClient();
-  oauth2Client.setCredentials({ access_token: accessToken });
-
-  const calendar = google.calendar({ version: "v3", auth: oauth2Client });
   try {
-    const { data } = await calendar.events.list({
-      calendarId: "primary",
-      timeMin: new Date().toISOString(),
-      maxResults: 10,
-      singleEvents: true,
-      orderBy: "startTime",
-    });
-    return NextResponse.json({ events: data.items ?? [] });
+    const events = await listKakaoCalendarEvents(accessToken);
+    return NextResponse.json({ events });
   } catch (err: unknown) {
-    const status = err && typeof err === "object" && "code" in err ? err.code : undefined;
-    if (status !== 401 || !connection.refresh_token_encrypted) {
+    const isUnauthorized = err instanceof KakaoApiError && err.status === 401;
+    if (!isUnauthorized || !connection.refresh_token_encrypted) {
       return NextResponse.json({ error: "calendar_fetch_failed" }, { status: 502 });
     }
 
     // Access token expired: refresh it, store the new one, and retry once. Still logged before
     // use above; this just extends that same already-recorded access.
     const refreshToken = await decryptToken(connection.refresh_token_encrypted);
-    oauth2Client.setCredentials({ refresh_token: refreshToken });
-    const { credentials } = await oauth2Client.refreshAccessToken();
-    if (!credentials.access_token) {
-      return NextResponse.json({ error: "token_refresh_failed" }, { status: 502 });
-    }
-    const newAccessTokenEnc = await encryptToken(credentials.access_token);
+    const refreshed = await refreshKakaoToken(refreshToken);
+    const newAccessTokenEnc = await encryptToken(refreshed.access_token);
+    const newRefreshTokenEnc = refreshed.refresh_token ? await encryptToken(refreshed.refresh_token) : null;
     await query(
-      "update oauth_connections set access_token_encrypted = $1, expires_at = $2, updated_at = now() where id = $3",
+      `update oauth_connections set
+         access_token_encrypted = $1,
+         refresh_token_encrypted = coalesce($2, refresh_token_encrypted),
+         expires_at = $3,
+         updated_at = now()
+       where id = $4`,
       [
         newAccessTokenEnc,
-        credentials.expiry_date ? new Date(credentials.expiry_date).toISOString() : null,
+        newRefreshTokenEnc,
+        new Date(Date.now() + refreshed.expires_in * 1000).toISOString(),
         connection.id,
       ]
     );
 
-    oauth2Client.setCredentials({ access_token: credentials.access_token });
-    const { data } = await calendar.events.list({
-      calendarId: "primary",
-      timeMin: new Date().toISOString(),
-      maxResults: 10,
-      singleEvents: true,
-      orderBy: "startTime",
-    });
-    return NextResponse.json({ events: data.items ?? [] });
+    const events = await listKakaoCalendarEvents(refreshed.access_token);
+    return NextResponse.json({ events });
   }
 }

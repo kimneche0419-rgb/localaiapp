@@ -2,8 +2,8 @@
 
 Local AiChat (Android app, `../android-app/`) stays exactly as it is: on-device SLM, no account,
 no server. This is a **separate, optional** web backend for the one class of task local AiChat
-structurally cannot do — anything that needs to act on a *third-party account* (read your Google
-Calendar, etc.) using credentials stored centrally, for potentially many users, not just one
+structurally cannot do — anything that needs to act on a *third-party account* (read your Kakao
+Talk Calendar, etc.) using credentials stored centrally, for potentially many users, not just one
 phone's owner.
 
 ## Why this exists, and what it deliberately does *not* do
@@ -29,8 +29,8 @@ skips the audit write. If you need the stronger, operator-proof guarantee, that'
 larger project (a real enclave, attestation, a public release pipeline) — flag it if that's
 actually the bar you need, rather than assuming this reaches it.
 
-**Scope, deliberately kept narrow for this first version:** only OAuth-based connections (Google
-Calendar, read-only) — no password-based login automation to sites without official OAuth, and no
+**Scope, deliberately kept narrow for this first version:** only OAuth-based connections (Kakao
+Talk Calendar) — no password-based login automation to sites without official OAuth, and no
 payment/card storage. Both of those are real features real agents (Pickle included) have, but
 each is its own, much larger scope: password automation risks violating target sites' terms of
 service and is far less reliable; payment/card storage is subject to PCI-DSS and Korean financial
@@ -41,53 +41,65 @@ their own explicitly-scoped pieces of work, not folded into this one.
 
 Live at **https://aichat-hybrid-server.vercel.app** (Vercel project `aichat-hybrid-server`).
 `/login` and `/` are fully working right now — a real Neon Postgres database is provisioned and
-migrated, `DATABASE_URL` and `TOKEN_ENCRYPTION_KEY` are already set in Vercel. The one thing still
-missing is a **real Google OAuth client** (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`); until
-that's set, clicking "Google로 로그인" redirects to Google and fails there, since no client is
-registered yet.
+migrated, `DATABASE_URL`, `TOKEN_ENCRYPTION_KEY`, and `KAKAO_REDIRECT_URI` are already set in
+Vercel. The one thing still missing is a **real Kakao REST API key**
+(`KAKAO_REST_API_KEY`); until that's set, clicking "카카오로 로그인" redirects to Kakao and fails
+there, since no app is registered to that key yet.
 
-### Why Supabase isn't used (anymore)
+### Why Google isn't used
 
-The first version of this used Supabase (Postgres + Auth + Vault). Creating a Supabase project
-requires accepting Supabase's own marketplace terms interactively in a browser — something I
-can't do on your behalf. Instead this now uses **Neon Postgres via the Vercel Marketplace**,
-whose terms were *already accepted* on this Vercel account, so I could provision a real database
-and run the migration myself with no further action from you. The tradeoff: Supabase Auth (magic
-links) is gone too, replaced by a combined "Google sign-in doubles as login" flow (see
-`src/app/api/auth/google/*`) and a hand-rolled session-cookie table — one OAuth client now serves
-both login and the Calendar grant, which is also simpler, not just a workaround.
+The first two versions of this targeted Google Calendar, then Supabase for persistence. Both got
+replaced: Supabase required accepting marketplace terms interactively in a browser (routed around
+with Neon instead, see below), but **Google Cloud requires the developer registering the OAuth
+client to be a legal adult** — real ToS/consent-screen setup that can't be done by or for a minor.
+Kakao Developers has no such gate (registering an app works from age 14), so this now targets
+**Kakao Login + Talk Calendar** instead of Google Calendar. One real tradeoff: Kakao's Talk
+Calendar scope, like Google's calendar scope, only works for the app owner and registered test
+members until Kakao's own business-info review approves it for the general public — same
+"Testing mode" shape as Google had, just a different reviewer.
+
+### Why Supabase isn't used
+
+Creating a Supabase project requires accepting Supabase's own marketplace terms interactively in
+a browser — something I can't do on your behalf. Instead this uses **Neon Postgres via the Vercel
+Marketplace**, whose terms were *already accepted* on this Vercel account, so I could provision a
+real database and run the migration myself with no further action from you. The tradeoff:
+Supabase Auth (magic links) is gone too, replaced by a combined "Kakao sign-in doubles as login"
+flow (see `src/app/api/auth/kakao/*`) and a hand-rolled session-cookie table — one OAuth client
+now serves both login and the Calendar grant, which is also simpler, not just a workaround.
 
 ## What you need to set up yourself
 
-I cannot register an OAuth client or accept Google's terms of service on your behalf — this needs
-a real human identity. This is the only remaining manual step.
+I cannot register a Kakao app on your behalf — this needs a real Kakao account (any age, no
+business entity required). This is the only remaining manual step.
 
-### Google Cloud OAuth client
+### Kakao Developers app
 
-1. [console.cloud.google.com](https://console.cloud.google.com) → create a project (any name).
-2. **APIs & Services → Library**: enable **Google Calendar API**.
-3. **APIs & Services → OAuth consent screen**: External, fill in the required fields. While it's
-   in **Testing** mode you can add up to 100 test-user email addresses who can sign in/connect
-   without Google's app-verification review; going to **Production** with the
-   `calendar.readonly` scope requires Google's verification review (takes days, needs a privacy
-   policy URL, etc.) — fine to defer until you have real users beyond yourself.
-4. **APIs & Services → Credentials → Create Credentials → OAuth client ID**, type **Web
-   application**. Add an **Authorized redirect URI**:
-   `https://aichat-hybrid-server.vercel.app/api/auth/google/callback`
-   (and `http://localhost:3000/api/auth/google/callback` for local dev).
-5. Set the two values and redeploy:
+1. [developers.kakao.com](https://developers.kakao.com) → 로그인 → **내 애플리케이션 → 애플리케이션
+   추가하기** (any name).
+2. **앱 키**: copy the **REST API 키**.
+3. **카카오 로그인 → 활성화 설정**: turn ON. **Redirect URI**: add
+   `https://aichat-hybrid-server.vercel.app/api/auth/kakao/callback`
+   (and `http://localhost:3000/api/auth/kakao/callback` for local dev).
+4. **카카오 로그인 → 동의항목**: find **톡캘린더(Talk Calendar)** and set it to "필수 동의" or
+   "선택 동의". While the app is new/unreviewed, this scope only works for you and anyone added
+   under **앱 설정 → 팀 관리** as a team member — Kakao's "추가 기능 신청" business review is what
+   unlocks it for the general public later, fine to defer.
+5. (Optional) **보안**: if you turn on **Client Secret**, copy it too; otherwise leave
+   `KAKAO_CLIENT_SECRET` unset.
+6. Set the values and redeploy:
    ```bash
    cd server
-   vercel env add GOOGLE_CLIENT_ID production
-   vercel env add GOOGLE_CLIENT_SECRET production
+   vercel env add KAKAO_REST_API_KEY production
+   vercel env add KAKAO_CLIENT_SECRET production   # only if you enabled it above
    vercel deploy --prod
    ```
 
 ### Try it
 
-Visit the deployed URL → "Google로 로그인" → consent screen (now includes Calendar read access in
-the same grant) → redirected back showing your next 10 Calendar events, and an access log entry
-for `calendar.events.list` written *before* that fetch happened.
+Visit the deployed URL → "카카오로 로그인" → consent screen (now includes Talk Calendar access in
+the same grant) → redirected back showing your next 30 days of calendar events, and an access log
+entry for `calendar.events.list` written *before* that fetch happened.
 
 ## Local development
 
