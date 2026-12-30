@@ -8,6 +8,13 @@
 온디바이스 llama.cpp 추론 + 날씨/정보 크롤링이 되는 심플한 AI 챗 앱. Android(`android-app/`)와
 iOS(`ios-app/`) 둘 다 있음. 기본 모델(Qwen2.5-1.5B-Instruct)은 첫 실행 시 자동 다운로드됨.
 
+Pickle 같은 AI 액션 에이전트 앱들과 기능 구성(화면 제어, 파일 작성, 예약 작업, 이미지 분석,
+정보 검색)은 비슷하게 가져가되, 핵심 차별점은 둘:
+- **무한 토큰** — 클라우드 LLM API 호출이 아니라 기기 안 llama.cpp 추론이라 사용량 한도·과금이 없음
+- **오프라인(온디바이스) AI** — 모델 다운로드 후엔 인터넷 없이도 채팅 자체는 완전히 동작 (날씨/검색/
+  주가처럼 실시간 정보가 필요한 기능만 그 순간 인터넷 필요). 계정도, 서버도, 로그인도 없음 — 기기에서
+  끝남.
+
 ## Android — 설치 (APK 다운로드, 지금 바로 됨)
 1. [Releases](https://github.com/kimneche0419-rgb/localaiapp/releases/latest) 페이지에서 `AiChat-arm64-*.apk` 다운로드
    (`v1.0.0` 같은 태그를 push하면 `.github/workflows/release.yml`이 자동으로 빌드해서 올림)
