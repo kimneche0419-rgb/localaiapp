@@ -38,19 +38,32 @@ VM API에 묶여 있어서 그대로 쓰면 "우리 로컬 AI"가 아니라 "Met
   기반 1단계 펌웨어 — WiFi 연결 후 USB 시리얼로 IP 출력, 온보드 LED(CYW43 칩에
   달린 LED, 일반 GPIO 아님) 깜빡임으로 생존 확인. 아직 HTTP 호출 없음 — 폰 앱
   쪽 로컬 서버가 아직 없어서.
-- ARM GNU 툴체인(`arm-gnu-toolchain-14.2.rel1-darwin-arm64-arm-none-eabi`)
-  다운로드 진행 중 (`~/pico/`).
+- **빌드 검증 완료** — ARM GNU 툴체인(14.2.rel1) + CMake(3.31.6) + Pico SDK
+  v2.1.1 조합으로 `cmake --build` 끝까지 성공, `aichat_gadget.uf2`(661KB)
+  생성 확인함. `lwipopts.h` 추가가 필요했음 (lwIP를 쓰는 모든 Pico W 프로젝트의
+  표준 요구사항). 실제 보드에는 아직 플래시 안 해봄 — 보드가 연결 안 돼 있었음.
 - WiFi 자격증명은 `firmware/main/wifi_config.h` (gitignored, `.h.example`이
-  템플릿)에 로컬로만 저장 — 커밋 안 됨.
+  템플릿)에 로컬로만 저장 — 커밋 안 됨. 빌드 검증 때는 예시 값 그대로 임시로
+  컴파일만 확인하고 다시 지움.
 
 ## 다음 단계
 
-1. 툴체인 다운로드 완료 후 `cmake -S firmware -B firmware/build
-   -DPICO_SDK_PATH=~/pico/pico-sdk -DPICO_TOOLCHAIN_PATH=<toolchain bin>`
-   → `cmake --build firmware/build` 로 1단계 펌웨어 컴파일 확인.
-2. 보드를 BOOTSEL 누른 채로 USB 연결 → `RPI-RP2` 드라이브에 `.uf2` 드래그
-   (또는 `picotool load`) → 시리얼 모니터로 WiFi 연결 + IP 로그 확인.
+1. 실제 WiFi 정보로 `firmware/main/wifi_config.h` 채우기.
+2. 보드를 BOOTSEL 누른 채로 USB 연결 → `RPI-RP2` 드라이브에
+   `firmware/build/main/aichat_gadget.uf2` 드래그 (또는 `picotool load`) →
+   시리얼 모니터로 WiFi 연결 + IP 로그 확인.
 3. AiChat 폰 앱에 로컬 HTTP 서버(같은 WiFi 안에서만 응답, 외부 포트포워딩 없음)
    추가 — 채팅 요청을 받아 온디바이스 모델로 답변.
 4. 가젯이 폰의 로컬 IP로 HTTP 요청, 마이크 입력 → 폰에 텍스트/음성 전송 →
    응답 받기 → 스피커 출력 순서로 기능 확장.
+
+## 빌드하는 법
+
+```bash
+export PICO_SDK_PATH=~/pico/pico-sdk
+export PATH="$HOME/pico/arm-gnu-toolchain-14.2.rel1-darwin-arm64-arm-none-eabi/bin:$HOME/pico/cmake-3.31.6-macos-universal/CMake.app/Contents/bin:$PATH"
+cp firmware/main/wifi_config.h.example firmware/main/wifi_config.h  # 실제 값으로 수정
+cmake -S firmware -B firmware/build
+cmake --build firmware/build -j4
+# -> firmware/build/main/aichat_gadget.uf2
+```
