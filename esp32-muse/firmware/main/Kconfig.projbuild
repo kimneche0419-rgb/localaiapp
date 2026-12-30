@@ -1,0 +1,24 @@
+menu "AiChat Gadget Configuration"
+
+    config AICHAT_WIFI_SSID
+        string "WiFi SSID"
+        default ""
+        help
+            The 2.4GHz WiFi network this gadget joins on boot.
+
+    config AICHAT_WIFI_PASSWORD
+        string "WiFi password"
+        default ""
+        help
+            Password for AICHAT_WIFI_SSID. Left in sdkconfig (not committed;
+            see sdkconfig.local in .gitignore) rather than hardcoded in source.
+
+    config AICHAT_SERVER_HOST
+        string "Connectivity test host"
+        default "example.com"
+        help
+            Temporary host for the WiFi bring-up milestone. Will be replaced
+            by the AiChat phone app's own local HTTP server address once
+            that exists (no cloud backend in this project).
+
+endmenu
