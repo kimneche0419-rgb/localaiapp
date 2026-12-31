@@ -297,16 +297,20 @@ static void draw_info_row(void) {
     // successfully to print "WiFi connected. IP: ...".
     bool linked = !ip4_addr_isany(netif_ip4_addr(netif_default));
 
-    char wifi_part[24];
+    // Row is only 14px (one text line) -- a line that's too long would wrap onto the transcript
+    // area below it, the exact bug AI replies hit before the layout fix. "%.14s" on the SSID
+    // keeps the whole line bounded to a safe max width regardless of how long the real network
+    // name is, instead of trusting every WiFi the board ever joins to have a short name.
+    char wifi_part[40];
     if (!linked) {
         snprintf(wifi_part, sizeof(wifi_part), "WiFi: down");
     } else if (have_rssi) {
-        snprintf(wifi_part, sizeof(wifi_part), "WiFi: %ddBm", (int)rssi);
+        snprintf(wifi_part, sizeof(wifi_part), "%.14s %ddBm", WIFI_SSID, (int)rssi);
     } else {
-        snprintf(wifi_part, sizeof(wifi_part), "WiFi: up");
+        snprintf(wifi_part, sizeof(wifi_part), "%.14s up", WIFI_SSID);
     }
 
-    char clock_part[16] = "--:--";
+    char clock_part[8] = "--:--";
     if (s_time_synced) {
         uint32_t elapsed_s = (to_ms_since_boot(get_absolute_time()) - s_boot_ms_at_sync) / 1000;
         uint32_t now_epoch = s_epoch_at_sync + elapsed_s;
@@ -314,7 +318,7 @@ static void draw_info_row(void) {
         snprintf(clock_part, sizeof(clock_part), "%02u:%02u",
                  (unsigned)(kst_seconds_of_day / 3600), (unsigned)((kst_seconds_of_day / 60) % 60));
     }
-    snprintf(line, sizeof(line), "%s   %s KST", wifi_part, clock_part);
+    snprintf(line, sizeof(line), "%s  %s", wifi_part, clock_part);
     st7789_draw_text(8, STATUS_MSG_H + 3, line, TEXT_SCALE, COLOR_TEXT_DIM, COLOR_BG,
                       ST7789_WIDTH - 16);
 }
@@ -348,30 +352,58 @@ static void send_message(void) {
 
 // --- Settings screen ---
 #define SETTINGS_ITEM_LANGUAGE 0
-#define SETTINGS_ITEM_BACK 1
-#define SETTINGS_ITEM_COUNT 2
+#define SETTINGS_ITEM_RESYNC_TIME 1
+#define SETTINGS_ITEM_CLEAR_CHAT 2
+#define SETTINGS_ITEM_BACK 3
+#define SETTINGS_ITEM_COUNT 4
+
+static char s_settings_note[32] = ""; // transient feedback for an action item, e.g. after Resync
 
 static void draw_settings(void) {
     st7789_fill_screen(COLOR_BG);
     st7789_draw_text(8, 12, "Settings", TEXT_SCALE, COLOR_ACCENT_USER, COLOR_BG, ST7789_WIDTH - 16);
+
+    // Read-only info block (not a selectable item): which network this board is actually on,
+    // and its IP -- the whole point of this addition is "how do I know what it's connected to".
+    char wifi_line[40];
+    bool linked = !ip4_addr_isany(netif_ip4_addr(netif_default));
+    if (linked) {
+        snprintf(wifi_line, sizeof(wifi_line), "WiFi: %.14s", WIFI_SSID);
+    } else {
+        snprintf(wifi_line, sizeof(wifi_line), "WiFi: not connected");
+    }
+    char ip_line[32];
+    snprintf(ip_line, sizeof(ip_line), "IP: %s",
+             linked ? ip4addr_ntoa(netif_ip4_addr(netif_default)) : "--");
+    st7789_draw_text(8, 32, wifi_line, TEXT_SCALE, COLOR_TEXT_DIM, COLOR_BG, ST7789_WIDTH - 16);
+    st7789_draw_text(8, 44, ip_line, TEXT_SCALE, COLOR_TEXT_DIM, COLOR_BG, ST7789_WIDTH - 16);
+
     char lang_line[32];
     snprintf(lang_line, sizeof(lang_line), "Keyboard: %s", s_lang == LANG_EN ? "English" : "Korean");
-    const char *items[SETTINGS_ITEM_COUNT] = {lang_line, "Back"};
+    const char *items[SETTINGS_ITEM_COUNT] = {lang_line, "Resync time", "Clear chat", "Back"};
     for (int i = 0; i < SETTINGS_ITEM_COUNT; i++) {
-        int y = 50 + i * 24;
+        int y = 64 + i * 24;
         bool sel = (i == s_settings_cursor);
         uint16_t bg = sel ? COLOR_KB_SEL_BG : COLOR_BG;
         uint16_t fg = sel ? COLOR_KB_SEL_FG : COLOR_KB_TEXT;
         st7789_fill_rect(4, y - 2, ST7789_WIDTH - 8, 20, bg);
         st7789_draw_text(10, y, items[i], TEXT_SCALE, fg, bg, ST7789_WIDTH - 20);
     }
-    st7789_draw_text(8, ST7789_HEIGHT - 20, "UP/DOWN select, CENTER toggle, K4 back",
+    // Generic feedback line for whichever action item was just triggered (not tied to a specific
+    // row -- Resync and Clear Chat both report through here, so the message always lands next to
+    // the action that produced it instead of bleeding into an unrelated row's label).
+    if (s_settings_note[0]) {
+        st7789_draw_text(10, 64 + SETTINGS_ITEM_COUNT * 24 + 4, s_settings_note, TEXT_SCALE,
+                          COLOR_ACCENT_AI, COLOR_BG, ST7789_WIDTH - 20);
+    }
+    st7789_draw_text(8, ST7789_HEIGHT - 20, "UP/DOWN select, CENTER choose, K4 back",
                       TEXT_SCALE, COLOR_TEXT_DIM, COLOR_BG, ST7789_WIDTH - 16);
 }
 
 static void enter_settings(void) {
     s_screen = SCREEN_SETTINGS;
     s_settings_cursor = 0;
+    s_settings_note[0] = '\0';
     draw_settings();
 }
 
@@ -467,6 +499,22 @@ int main(void) {
                 if (s_settings_cursor == SETTINGS_ITEM_LANGUAGE) {
                     s_lang = (s_lang == LANG_EN) ? LANG_KO : LANG_EN;
                     hangul_ime_reset(&s_ime);
+                } else if (s_settings_cursor == SETTINGS_ITEM_RESYNC_TIME) {
+                    uint32_t epoch;
+                    if (ntp_fetch_epoch("pool.ntp.org", &epoch)) {
+                        s_epoch_at_sync = epoch;
+                        s_boot_ms_at_sync = to_ms_since_boot(get_absolute_time());
+                        s_time_synced = true;
+                        snprintf(s_settings_note, sizeof(s_settings_note), "Resync: synced");
+                    } else {
+                        snprintf(s_settings_note, sizeof(s_settings_note), "Resync: failed");
+                    }
+                } else if (s_settings_cursor == SETTINGS_ITEM_CLEAR_CHAT) {
+                    s_reply_buf[0] = '\0';
+                    s_typed_len = 0;
+                    s_typed[0] = '\0';
+                    hangul_ime_reset(&s_ime);
+                    snprintf(s_settings_note, sizeof(s_settings_note), "Chat cleared");
                 } else if (s_settings_cursor == SETTINGS_ITEM_BACK) {
                     exit_settings();
                 }
