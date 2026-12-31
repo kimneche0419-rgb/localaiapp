@@ -2,6 +2,7 @@ add_executable(aichat_llm_demo
     main.c
     llm.c
     ${CMAKE_CURRENT_LIST_DIR}/../main/st7789.c
+    ${CMAKE_CURRENT_LIST_DIR}/../main/st7789_text.c
     ${CMAKE_CURRENT_LIST_DIR}/../main/buttons.c
 )
 
