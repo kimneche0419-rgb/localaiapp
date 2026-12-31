@@ -31,6 +31,7 @@
 #include "gemini_client.h"
 #include "log_client.h"
 #include "ntp_client.h"
+#include "wifi_store.h"
 #include "hangul_ime.h"
 #include "st7789.h"
 #include "st7789_text.h"
@@ -64,7 +65,13 @@
 #define COLOR_STATUS_TEXT_DARK ST7789_RGB565(20, 20, 20)
 
 typedef enum { LANG_EN, LANG_KO } kb_lang_t;
-typedef enum { SCREEN_CHAT, SCREEN_SETTINGS } screen_t;
+typedef enum {
+    SCREEN_CHAT,
+    SCREEN_SETTINGS,
+    SCREEN_WIFI_SSID,     // typing a new network name
+    SCREEN_WIFI_PASSWORD, // typing its password
+    SCREEN_WIFI_RESULT,   // showing connect success/failure after SCREEN_WIFI_PASSWORD's K2
+} screen_t;
 
 static screen_t s_screen = SCREEN_CHAT;
 static kb_lang_t s_lang = LANG_EN;
@@ -137,6 +144,18 @@ static char s_reply_buf[700];
 static bool s_time_synced = false;
 static uint32_t s_epoch_at_sync = 0;
 static uint32_t s_boot_ms_at_sync = 0;
+
+// The network currently in use -- starts from wifi_config.h's compiled-in WIFI_SSID/PASSWORD,
+// but overridden at boot if wifi_store_load() finds a network the Settings UI saved on a
+// previous run. Kept as runtime state (not just the macros) so the WiFi-setup flow below can
+// switch to it live, and so the info row/Settings screen always show whichever one is actually
+// in use.
+static char s_wifi_ssid[WIFI_STORE_SSID_MAX] = WIFI_SSID;
+static char s_wifi_password[WIFI_STORE_PASSWORD_MAX] = WIFI_PASSWORD;
+// Holds the SSID the user just typed in SCREEN_WIFI_SSID while they go on to type its password
+// in SCREEN_WIFI_PASSWORD -- s_typed gets reused (and cleared) for each field in turn.
+static char s_pending_ssid[WIFI_STORE_SSID_MAX] = "";
+static bool s_wifi_result_ok = false;
 
 static void clear_rect(int y0, int y1) {
     st7789_fill_rect(0, y0, ST7789_WIDTH, y1 - y0, COLOR_BG);
@@ -228,9 +247,22 @@ static void draw_transcript(void) {
                       ST7789_WIDTH - 8);
 }
 
+static bool s_mask_typed = false; // true while entering a WiFi password -- shows "*" per
+                                  // character instead of the real text on a shared/visible LCD
+
 static void draw_typed_preview(void) {
     clear_rect(TYPED_PREVIEW_Y, grid_top() - 1);
     char line[MAX_TYPED_BYTES + 16];
+    if (s_mask_typed) {
+        size_t len = 0;
+        line[len++] = '>'; line[len++] = ' ';
+        for (size_t i = 0; i < s_typed_len && len < sizeof(line) - 1; i++) line[len++] = '*';
+        if (hangul_ime_preview_cp(&s_ime) != 0 && len < sizeof(line) - 1) line[len++] = '*';
+        line[len] = '\0';
+        st7789_draw_text(4, TYPED_PREVIEW_Y, line, TEXT_SCALE, COLOR_TEXT_BODY, COLOR_BG,
+                          ST7789_WIDTH - 8);
+        return;
+    }
     unsigned int preview_cp = (s_lang == LANG_KO) ? hangul_ime_preview_cp(&s_ime) : 0;
     if (preview_cp != 0) {
         size_t len = 0;
@@ -305,9 +337,9 @@ static void draw_info_row(void) {
     if (!linked) {
         snprintf(wifi_part, sizeof(wifi_part), "WiFi: down");
     } else if (have_rssi) {
-        snprintf(wifi_part, sizeof(wifi_part), "%.14s %ddBm", WIFI_SSID, (int)rssi);
+        snprintf(wifi_part, sizeof(wifi_part), "%.14s %ddBm", s_wifi_ssid, (int)rssi);
     } else {
-        snprintf(wifi_part, sizeof(wifi_part), "%.14s up", WIFI_SSID);
+        snprintf(wifi_part, sizeof(wifi_part), "%.14s up", s_wifi_ssid);
     }
 
     char clock_part[8] = "--:--";
@@ -352,10 +384,11 @@ static void send_message(void) {
 
 // --- Settings screen ---
 #define SETTINGS_ITEM_LANGUAGE 0
-#define SETTINGS_ITEM_RESYNC_TIME 1
-#define SETTINGS_ITEM_CLEAR_CHAT 2
-#define SETTINGS_ITEM_BACK 3
-#define SETTINGS_ITEM_COUNT 4
+#define SETTINGS_ITEM_WIFI_NETWORK 1
+#define SETTINGS_ITEM_RESYNC_TIME 2
+#define SETTINGS_ITEM_CLEAR_CHAT 3
+#define SETTINGS_ITEM_BACK 4
+#define SETTINGS_ITEM_COUNT 5
 
 static char s_settings_note[32] = ""; // transient feedback for an action item, e.g. after Resync
 
@@ -368,7 +401,7 @@ static void draw_settings(void) {
     char wifi_line[40];
     bool linked = !ip4_addr_isany(netif_ip4_addr(netif_default));
     if (linked) {
-        snprintf(wifi_line, sizeof(wifi_line), "WiFi: %.14s", WIFI_SSID);
+        snprintf(wifi_line, sizeof(wifi_line), "WiFi: %.14s", s_wifi_ssid);
     } else {
         snprintf(wifi_line, sizeof(wifi_line), "WiFi: not connected");
     }
@@ -380,7 +413,8 @@ static void draw_settings(void) {
 
     char lang_line[32];
     snprintf(lang_line, sizeof(lang_line), "Keyboard: %s", s_lang == LANG_EN ? "English" : "Korean");
-    const char *items[SETTINGS_ITEM_COUNT] = {lang_line, "Resync time", "Clear chat", "Back"};
+    const char *items[SETTINGS_ITEM_COUNT] = {
+        lang_line, "WiFi network", "Resync time", "Clear chat", "Back"};
     for (int i = 0; i < SETTINGS_ITEM_COUNT; i++) {
         int y = 64 + i * 24;
         bool sel = (i == s_settings_cursor);
@@ -417,6 +451,133 @@ static void exit_settings(void) {
     draw_keyboard();
 }
 
+// --- WiFi network setup: Settings -> WiFi network -> type SSID -> type password -> connect ---
+
+static void enter_wifi_ssid(void) {
+    s_screen = SCREEN_WIFI_SSID;
+    s_mask_typed = false;
+    // Pre-fill with the currently-in-use SSID so the common case (fixing a typo, or just
+    // confirming the existing network) doesn't require retyping it from scratch.
+    strncpy(s_typed, s_wifi_ssid, MAX_TYPED_BYTES);
+    s_typed[MAX_TYPED_BYTES] = '\0';
+    s_typed_len = strlen(s_typed);
+    s_cursor_row = s_cursor_col = 0;
+    s_ko_cursor = 0;
+    hangul_ime_reset(&s_ime);
+    s_lang = LANG_EN; // SSIDs/passwords are ASCII; no reason to default to the Hangul grid here
+    st7789_fill_screen(COLOR_BG);
+    st7789_draw_text(8, 12, "WiFi network name:", TEXT_SCALE, COLOR_ACCENT_USER, COLOR_BG,
+                      ST7789_WIDTH - 16);
+    draw_typed_preview();
+    draw_keyboard();
+}
+
+static void enter_wifi_password(void) {
+    strncpy(s_pending_ssid, s_typed, WIFI_STORE_SSID_MAX - 1);
+    s_pending_ssid[WIFI_STORE_SSID_MAX - 1] = '\0';
+    s_screen = SCREEN_WIFI_PASSWORD;
+    s_mask_typed = true;
+    s_typed_len = 0;
+    s_typed[0] = '\0';
+    s_cursor_row = s_cursor_col = 0;
+    s_ko_cursor = 0;
+    hangul_ime_reset(&s_ime);
+    st7789_fill_screen(COLOR_BG);
+    st7789_draw_text(8, 12, "WiFi password:", TEXT_SCALE, COLOR_ACCENT_USER, COLOR_BG,
+                      ST7789_WIDTH - 16);
+    draw_typed_preview();
+    draw_keyboard();
+}
+
+static void draw_wifi_result(void) {
+    st7789_fill_screen(COLOR_BG);
+    st7789_draw_text(8, 12, s_wifi_result_ok ? "Connected!" : "Connect failed", TEXT_SCALE,
+                      s_wifi_result_ok ? COLOR_STATUS_READY : COLOR_STATUS_ERROR, COLOR_BG,
+                      ST7789_WIDTH - 16);
+    char line[40];
+    if (s_wifi_result_ok) {
+        snprintf(line, sizeof(line), "Saved. IP: %s", ip4addr_ntoa(netif_ip4_addr(netif_default)));
+    } else {
+        snprintf(line, sizeof(line), "Not saved. Check SSID/password.");
+    }
+    st7789_draw_text(8, 32, line, TEXT_SCALE, COLOR_TEXT_DIM, COLOR_BG, ST7789_WIDTH - 16);
+    st7789_draw_text(8, ST7789_HEIGHT - 20, "Any button to continue", TEXT_SCALE, COLOR_TEXT_DIM,
+                      COLOR_BG, ST7789_WIDTH - 16);
+}
+
+// Blocks for up to 20s (same as the boot-time connect call) -- fine here since this only runs
+// from a dedicated "confirm WiFi password" button press, not mid-conversation.
+static void attempt_wifi_connect_and_save(void) {
+    char new_password[WIFI_STORE_PASSWORD_MAX];
+    strncpy(new_password, s_typed, WIFI_STORE_PASSWORD_MAX - 1);
+    new_password[WIFI_STORE_PASSWORD_MAX - 1] = '\0';
+    s_mask_typed = false;
+
+    st7789_fill_screen(COLOR_BG);
+    st7789_draw_text(8, 12, "Connecting...", TEXT_SCALE, COLOR_STATUS_BUSY, COLOR_BG,
+                      ST7789_WIDTH - 16);
+    char line[48];
+    snprintf(line, sizeof(line), "%.20s", s_pending_ssid);
+    st7789_draw_text(8, 32, line, TEXT_SCALE, COLOR_TEXT_DIM, COLOR_BG, ST7789_WIDTH - 16);
+
+    int err = cyw43_arch_wifi_connect_timeout_ms(s_pending_ssid, new_password,
+                                                  CYW43_AUTH_WPA2_AES_PSK, 20000);
+    s_wifi_result_ok = (err == 0);
+    if (s_wifi_result_ok) {
+        strncpy(s_wifi_ssid, s_pending_ssid, WIFI_STORE_SSID_MAX - 1);
+        s_wifi_ssid[WIFI_STORE_SSID_MAX - 1] = '\0';
+        strncpy(s_wifi_password, new_password, WIFI_STORE_PASSWORD_MAX - 1);
+        s_wifi_password[WIFI_STORE_PASSWORD_MAX - 1] = '\0';
+        wifi_store_save(s_wifi_ssid, s_wifi_password);
+    }
+    s_screen = SCREEN_WIFI_RESULT;
+    draw_wifi_result();
+}
+
+// Shared by the chat screen and the WiFi SSID/password entry screens -- everything about
+// navigating the on-screen keyboard and editing s_typed is identical between them; only what
+// happens on K2 (send a message vs. confirm a field) differs, handled by each caller.
+static void handle_keyboard_nav(bool up_edge, bool down_edge, bool left_edge, bool right_edge,
+                                 bool center_edge, bool k1_edge, bool k3_edge) {
+    if (k3_edge) {
+        s_lang = (s_lang == LANG_EN) ? LANG_KO : LANG_EN;
+        hangul_ime_reset(&s_ime);
+        draw_keyboard();
+        draw_typed_preview();
+    }
+    if (s_lang == LANG_EN) {
+        if (up_edge) s_cursor_row = (s_cursor_row - 1 + EN_GRID_ROWS) % EN_GRID_ROWS;
+        if (down_edge) s_cursor_row = (s_cursor_row + 1) % EN_GRID_ROWS;
+        if (left_edge) s_cursor_col = (s_cursor_col - 1 + EN_GRID_COLS) % EN_GRID_COLS;
+        if (right_edge) s_cursor_col = (s_cursor_col + 1) % EN_GRID_COLS;
+        if (center_edge && s_typed_len < MAX_TYPED_BYTES) {
+            s_typed[s_typed_len++] = EN_GRID_ACTUAL[s_cursor_row][s_cursor_col];
+            s_typed[s_typed_len] = '\0';
+        }
+        if (k1_edge && s_typed_len > 0) s_typed[--s_typed_len] = '\0';
+    } else {
+        if (up_edge) s_ko_cursor = (s_ko_cursor - KO_GRID_COLS + KO_CELL_COUNT) % KO_CELL_COUNT;
+        if (down_edge) s_ko_cursor = (s_ko_cursor + KO_GRID_COLS) % KO_CELL_COUNT;
+        if (left_edge) s_ko_cursor = (s_ko_cursor - 1 + KO_CELL_COUNT) % KO_CELL_COUNT;
+        if (right_edge) s_ko_cursor = (s_ko_cursor + 1) % KO_CELL_COUNT;
+        if (center_edge) {
+            unsigned int cp = ko_cell_codepoint(s_ko_cursor);
+            if (cp != 0) {
+                hangul_ime_result_t r = (s_ko_cursor < 19)
+                    ? hangul_ime_input_consonant(&s_ime, s_ko_cursor)
+                    : hangul_ime_input_vowel(&s_ime, s_ko_cursor - 19);
+                for (int i = 0; i < r.n_finalized; i++)
+                    append_utf8(s_typed, &s_typed_len, sizeof(s_typed), r.finalized[i]);
+            }
+        }
+        if (k1_edge) {
+            if (!hangul_ime_backspace(&s_ime)) backspace_utf8(s_typed, &s_typed_len);
+        }
+    }
+    if (up_edge || down_edge || left_edge || right_edge) draw_keyboard();
+    if (center_edge || k1_edge) draw_typed_preview();
+}
+
 int main(void) {
     stdio_init_all();
     sleep_ms(3000);
@@ -433,8 +594,11 @@ int main(void) {
         while (true) sleep_ms(1000);
     }
     cyw43_arch_enable_sta_mode();
-    printf("Connecting to SSID '%s'...\n", WIFI_SSID);
-    int err = cyw43_arch_wifi_connect_timeout_ms(WIFI_SSID, WIFI_PASSWORD,
+    if (wifi_store_load(s_wifi_ssid, s_wifi_password)) {
+        printf("Using saved WiFi network '%s' (from Settings, not wifi_config.h)\n", s_wifi_ssid);
+    }
+    printf("Connecting to SSID '%s'...\n", s_wifi_ssid);
+    int err = cyw43_arch_wifi_connect_timeout_ms(s_wifi_ssid, s_wifi_password,
                                                   CYW43_AUTH_WPA2_AES_PSK, 20000);
     if (err != 0) {
         printf("WiFi connect failed: %d\n", err);
@@ -462,9 +626,9 @@ int main(void) {
     draw_transcript();
     draw_typed_preview();
     draw_keyboard();
-    if (err != 0) {
-        while (true) sleep_ms(1000); // no WiFi -- nothing useful this firmware can do
-    }
+    // A failed boot-time connect is no longer a dead end: K4 -> Settings -> WiFi network lets
+    // the user fix a wrong SSID/password without reflashing, so the main loop keeps running
+    // either way (sending a chat message will just fail cleanly if there's really no network).
 
     bool last_up = false, last_down = false, last_left = false, last_right = false;
     bool last_center = false, last_k1 = false, last_k2 = false, last_k3 = false, last_k4 = false;
@@ -490,7 +654,24 @@ int main(void) {
         bool k3_edge = k3 && !last_k3;
         bool k4_edge = k4 && !last_k4;
 
-        if (k4_edge) {
+        if (s_screen == SCREEN_WIFI_RESULT) {
+            // Any button dismisses the connect-result screen back to Settings.
+            if (up_edge || down_edge || left_edge || right_edge || center_edge || k1_edge ||
+                k2_edge || k3_edge || k4_edge) {
+                enter_settings();
+            }
+        } else if (s_screen == SCREEN_WIFI_SSID || s_screen == SCREEN_WIFI_PASSWORD) {
+            if (k4_edge) {
+                enter_settings(); // cancel back out without connecting
+            } else {
+                handle_keyboard_nav(up_edge, down_edge, left_edge, right_edge, center_edge,
+                                     k1_edge, k3_edge);
+                if (k2_edge && s_typed_len > 0) {
+                    if (s_screen == SCREEN_WIFI_SSID) enter_wifi_password();
+                    else attempt_wifi_connect_and_save();
+                }
+            }
+        } else if (k4_edge) {
             if (s_screen == SCREEN_CHAT) enter_settings(); else exit_settings();
         } else if (s_screen == SCREEN_SETTINGS) {
             if (up_edge) s_settings_cursor = (s_settings_cursor - 1 + SETTINGS_ITEM_COUNT) % SETTINGS_ITEM_COUNT;
@@ -499,6 +680,8 @@ int main(void) {
                 if (s_settings_cursor == SETTINGS_ITEM_LANGUAGE) {
                     s_lang = (s_lang == LANG_EN) ? LANG_KO : LANG_EN;
                     hangul_ime_reset(&s_ime);
+                } else if (s_settings_cursor == SETTINGS_ITEM_WIFI_NETWORK) {
+                    enter_wifi_ssid();
                 } else if (s_settings_cursor == SETTINGS_ITEM_RESYNC_TIME) {
                     uint32_t epoch;
                     if (ntp_fetch_epoch("pool.ntp.org", &epoch)) {
@@ -520,48 +703,12 @@ int main(void) {
                 }
             }
             if (up_edge || down_edge || center_edge) {
-                if (s_screen == SCREEN_SETTINGS) draw_settings(); // center on BACK already switched screens
+                if (s_screen == SCREEN_SETTINGS) draw_settings(); // center on BACK/WiFi already switched screens
             }
         } else {
             // SCREEN_CHAT
-            if (k3_edge) {
-                s_lang = (s_lang == LANG_EN) ? LANG_KO : LANG_EN;
-                hangul_ime_reset(&s_ime);
-                draw_keyboard();
-                draw_typed_preview();
-            }
-            if (s_lang == LANG_EN) {
-                if (up_edge) s_cursor_row = (s_cursor_row - 1 + EN_GRID_ROWS) % EN_GRID_ROWS;
-                if (down_edge) s_cursor_row = (s_cursor_row + 1) % EN_GRID_ROWS;
-                if (left_edge) s_cursor_col = (s_cursor_col - 1 + EN_GRID_COLS) % EN_GRID_COLS;
-                if (right_edge) s_cursor_col = (s_cursor_col + 1) % EN_GRID_COLS;
-                if (center_edge && s_typed_len < MAX_TYPED_BYTES) {
-                    s_typed[s_typed_len++] = EN_GRID_ACTUAL[s_cursor_row][s_cursor_col];
-                    s_typed[s_typed_len] = '\0';
-                }
-                if (k1_edge && s_typed_len > 0) s_typed[--s_typed_len] = '\0';
-            } else {
-                if (up_edge) s_ko_cursor = (s_ko_cursor - KO_GRID_COLS + KO_CELL_COUNT) % KO_CELL_COUNT;
-                if (down_edge) s_ko_cursor = (s_ko_cursor + KO_GRID_COLS) % KO_CELL_COUNT;
-                if (left_edge) s_ko_cursor = (s_ko_cursor - 1 + KO_CELL_COUNT) % KO_CELL_COUNT;
-                if (right_edge) s_ko_cursor = (s_ko_cursor + 1) % KO_CELL_COUNT;
-                if (center_edge) {
-                    unsigned int cp = ko_cell_codepoint(s_ko_cursor);
-                    if (cp != 0) {
-                        hangul_ime_result_t r = (s_ko_cursor < 19)
-                            ? hangul_ime_input_consonant(&s_ime, s_ko_cursor)
-                            : hangul_ime_input_vowel(&s_ime, s_ko_cursor - 19);
-                        for (int i = 0; i < r.n_finalized; i++)
-                            append_utf8(s_typed, &s_typed_len, sizeof(s_typed), r.finalized[i]);
-                    }
-                }
-                if (k1_edge) {
-                    if (!hangul_ime_backspace(&s_ime)) backspace_utf8(s_typed, &s_typed_len);
-                }
-            }
-            if (up_edge || down_edge || left_edge || right_edge) draw_keyboard();
-            if (center_edge || k1_edge) draw_typed_preview();
-
+            handle_keyboard_nav(up_edge, down_edge, left_edge, right_edge, center_edge, k1_edge,
+                                 k3_edge);
             if (k2_edge && (s_typed_len > 0 || hangul_ime_preview_cp(&s_ime) != 0)) {
                 send_message();
             }
