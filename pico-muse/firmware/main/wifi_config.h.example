@@ -19,3 +19,8 @@
 // https://aistudio.google.com/apikey. Real chat quality, but needs WiFi and bills per call,
 // unlike the rest of this sub-project.
 #define GEMINI_API_KEY "your-gemini-api-key"
+
+// Conversation-log server (see server/pico-log/README.md) -- just the hostname, no scheme/path.
+// Shares the LOG_SERVER_TOKEN value with that server's LOG_TOKEN env var.
+#define LOG_SERVER_URL "your-log-server.vercel.app"
+#define LOG_SERVER_TOKEN "your-shared-log-token"

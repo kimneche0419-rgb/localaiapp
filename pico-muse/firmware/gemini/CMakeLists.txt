@@ -1,6 +1,8 @@
 add_executable(aichat_gemini_chat
     main.c
+    https_client.c
     gemini_client.c
+    log_client.c
     ${CMAKE_CURRENT_LIST_DIR}/../main/st7789.c
     ${CMAKE_CURRENT_LIST_DIR}/../main/st7789_text.c
     ${CMAKE_CURRENT_LIST_DIR}/../main/buttons.c
