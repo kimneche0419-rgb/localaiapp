@@ -14,6 +14,7 @@
  */
 #include <stdio.h>
 #include <stdbool.h>
+#include <string.h>
 #include "pico/stdlib.h"
 #include "pico/cyw43_arch.h"
 #include "lwip/netif.h"
@@ -21,6 +22,7 @@
 #include "wifi_config.h"
 #include "st7789.h"
 #include "buttons.h"
+#include "http_client.h"
 
 // Quadrant layout: each button lights up its own 100x100 square while held,
 // matching the board's physical UP/DOWN/LEFT/RIGHT layout well enough for a
@@ -35,6 +37,35 @@ static void draw_status_bar(bool wifi_ok, const ip4_addr_t *ip) {
     if (wifi_ok && ip) {
         printf("Screen: WiFi OK, IP %s\n", ip4addr_ntoa(ip));
     }
+}
+
+// Flashes the status bar white while a request is in flight, then green on success (a response
+// was received at all, even a non-2xx one -- proves the round trip works) or red on failure
+// (couldn't connect/timed out), before restoring the normal WiFi-status color. The full reply
+// is only printed to serial for now: this firmware doesn't have a text renderer for the LCD yet.
+static void run_test_chat_request(bool wifi_ok, const ip4_addr_t *ip) {
+    if (!wifi_ok) {
+        printf("Chat request skipped: WiFi not connected\n");
+        return;
+    }
+    st7789_fill_rect(0, 0, ST7789_WIDTH, STATUS_BAR_H, ST7789_WHITE);
+
+    printf("POST %s:%d/chat ...\n", SERVER_IP, SERVER_PORT);
+    int status = -1;
+    static char response_body[2048];
+    bool ok = http_request(SERVER_IP, SERVER_PORT, "POST", "/chat", SERVER_TOKEN,
+                            "{\"message\":\"ping from pico gadget\"}",
+                            &status, response_body, sizeof(response_body));
+    if (ok) {
+        printf("Response status=%d body=%s\n", status, response_body);
+    } else {
+        printf("Request failed (no response / connect error)\n");
+    }
+
+    bool success = ok && status == 200;
+    st7789_fill_rect(0, 0, ST7789_WIDTH, STATUS_BAR_H, success ? ST7789_GREEN : ST7789_RED);
+    sleep_ms(800);
+    draw_status_bar(wifi_ok, ip);
 }
 
 static void draw_button_quadrant(button_t b, bool pressed) {
@@ -114,6 +145,9 @@ int main(void) {
                 static const char *names[BTN_COUNT] = {
                     "UP", "DOWN", "LEFT", "RIGHT", "CENTER", "K1", "K2", "K3", "K4"};
                 printf("Button %s: %s\n", names[i], pressed ? "pressed" : "released");
+                if (i == BTN_CENTER && pressed) {
+                    run_test_chat_request(wifi_ok, ip);
+                }
             }
         }
         cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, wifi_ok);

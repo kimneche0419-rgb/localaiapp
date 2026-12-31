@@ -1,6 +1,16 @@
 // Copy this file to wifi_config.h (gitignored) and fill in real values.
-// Never commit real WiFi credentials.
+// Never commit real WiFi credentials or tokens.
 #pragma once
 
 #define WIFI_SSID "your-2.4ghz-ssid"
 #define WIFI_PASSWORD "your-wifi-password"
+
+// LAN-only HTTP server to call for chat replies. Either the AiChat phone app's
+// com.example.llama.server.LocalChatServerService (see android-app/app/src/main/java/com/example/
+// llama/server/LocalChatServerService.kt), or during bring-up, any throwaway test server on the
+// same WiFi -- SERVER_IP must be a plain dotted-decimal address (no DNS client in this firmware).
+#define SERVER_IP "192.168.0.100"
+#define SERVER_PORT 8721
+// Must match the phone app's AppPreferences.getOrCreateLocalServerToken() value, shown to the
+// user when they turn the local server on.
+#define SERVER_TOKEN "your-shared-token"

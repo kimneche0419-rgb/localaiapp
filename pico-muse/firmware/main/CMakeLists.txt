@@ -2,6 +2,7 @@ add_executable(aichat_gadget
     main.c
     st7789.c
     buttons.c
+    http_client.c
 )
 
 target_include_directories(aichat_gadget PRIVATE ${CMAKE_CURRENT_LIST_DIR})
