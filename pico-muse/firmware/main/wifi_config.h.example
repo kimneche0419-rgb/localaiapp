@@ -14,3 +14,8 @@
 // Must match the phone app's AppPreferences.getOrCreateLocalServerToken() value, shown to the
 // user when they turn the local server on.
 #define SERVER_TOKEN "your-shared-token"
+
+// Used only by firmware/gemini/ (aichat_gemini_chat) -- get your own key at
+// https://aistudio.google.com/apikey. Real chat quality, but needs WiFi and bills per call,
+// unlike the rest of this sub-project.
+#define GEMINI_API_KEY "your-gemini-api-key"
