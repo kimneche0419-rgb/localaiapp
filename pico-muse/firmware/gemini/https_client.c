@@ -13,9 +13,10 @@
 #define TLS_PORT 443
 #define REQUEST_BUF_SIZE 1280
 #define RESPONSE_BUF_SIZE 4096
-// Gemini responses alone can take 15-20s, and the Pico's software TLS handshake (no hardware
-// crypto acceleration) adds more on top -- give the whole exchange plenty of headroom.
-#define TIMEOUT_S 60
+// Gemini responses alone can take 15-30s and occasionally longer under heavy "thinking" load,
+// plus the Pico's software TLS handshake (no hardware crypto acceleration) adds more on top --
+// give the whole exchange plenty of headroom.
+#define TIMEOUT_S 90
 
 typedef struct {
     struct altcp_pcb *pcb;
@@ -25,6 +26,7 @@ typedef struct {
     size_t response_len;
     bool complete;
     bool connect_failed;
+    absolute_time_t deadline; // wall-clock, not altcp_poll's interval-tick count (see on_poll)
 } https_state_t;
 
 static err_t close_pcb(https_state_t *s) {
@@ -64,7 +66,14 @@ static err_t on_connected(void *arg, struct altcp_pcb *pcb, err_t err) {
 
 static err_t on_poll(void *arg, struct altcp_pcb *pcb) {
     https_state_t *s = (https_state_t *)arg;
-    printf("DIAG https: on_poll fired (timeout), response_len=%u\n", (unsigned)s->response_len);
+    // altcp_poll's "interval" parameter is a single byte (max 255 ticks), and how long each
+    // tick actually is in wall-clock ms turned out not to match the 500ms this code originally
+    // assumed (observed timing out around 30s when it was set up to wait 60s) -- rather than
+    // chase the exact tick duration this SDK/lwIP build uses, just check real elapsed time
+    // every time this fires (which with a small fixed interval still happens often enough to be
+    // a responsive timeout) and only give up once the wall-clock deadline has actually passed.
+    if (!time_reached(s->deadline)) return ERR_OK;
+    printf("DIAG https: on_poll timeout (wall-clock), response_len=%u\n", (unsigned)s->response_len);
     if (s->response_len == 0) s->connect_failed = true;
     close_pcb(s);
     return ERR_OK;
@@ -123,6 +132,7 @@ bool https_post(const char *host, const char *path, const char *content_type,
         *out_status = -1;
         return false;
     }
+    s->deadline = make_timeout_time_ms(TIMEOUT_S * 1000);
 
     int written = snprintf(s->request, REQUEST_BUF_SIZE,
         "POST %s HTTP/1.1\r\n"
@@ -148,6 +158,16 @@ bool https_post(const char *host, const char *path, const char *content_type,
         *out_status = -1;
         return false;
     }
+    // Without ALPN, this client's TLS handshake doesn't advertise any application protocol.
+    // Gemini's API host tolerates that and happily falls back to HTTP/1.1. The conversation-log
+    // server (hosted on Vercel, whose edge network is HTTP/2-first) did not: the connection
+    // succeeded but the peer immediately closed it (lwIP err -15 / ERR_CLSD) before ever
+    // reaching on_connected, confirmed by curl against the same URL negotiating HTTP/2 by
+    // default. Explicitly offering (and only offering) "http/1.1" makes the server's TLS
+    // termination pick the protocol this raw-HTTP/1.1 client actually speaks, instead of either
+    // side guessing.
+    static const char *alpn_protos[] = {"http/1.1", NULL};
+    altcp_tls_configure_alpn_protocols(tls_config, alpn_protos);
 
     s->pcb = altcp_tls_new(tls_config, IPADDR_TYPE_ANY);
     if (!s->pcb) {
@@ -158,7 +178,10 @@ bool https_post(const char *host, const char *path, const char *content_type,
         return false;
     }
     altcp_arg(s->pcb, s);
-    altcp_poll(s->pcb, on_poll, TIMEOUT_S * 2);
+    // The interval value itself barely matters now (on_poll just checks the wall-clock
+    // deadline every time it fires) -- 4 is a conservative "fires at least a few times a
+    // second" cadence so the deadline check is always responsive.
+    altcp_poll(s->pcb, on_poll, 4);
     altcp_recv(s->pcb, on_recv);
     altcp_err(s->pcb, on_err);
     mbedtls_ssl_set_hostname(altcp_tls_context(s->pcb), host);

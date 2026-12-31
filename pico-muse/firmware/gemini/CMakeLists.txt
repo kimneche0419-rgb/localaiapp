@@ -6,6 +6,8 @@ add_executable(aichat_gemini_chat
     ${CMAKE_CURRENT_LIST_DIR}/../main/st7789.c
     ${CMAKE_CURRENT_LIST_DIR}/../main/st7789_text.c
     ${CMAKE_CURRENT_LIST_DIR}/../main/buttons.c
+    ${CMAKE_CURRENT_LIST_DIR}/../main/hangul_ime.c
+    ${CMAKE_CURRENT_LIST_DIR}/../main/ntp_client.c
 )
 
 target_include_directories(aichat_gemini_chat PRIVATE

@@ -5,8 +5,11 @@
 #include "https_client.h"
 
 #define GEMINI_HOST "generativelanguage.googleapis.com"
-#define GEMINI_MODEL "gemini-3.8-flash" // gemini-2.0-flash was retired; the API's own error
-                                         // response pointed at this replacement.
+// "-latest" alias instead of a pinned version: auto-follows whatever Gemini currently retires
+// old models into (gemini-2.0-flash got retired mid-session; then gemini-3.8-flash, while still
+// valid, turned out to have a 17-hour free-tier quota wait once exhausted) -- flash-lite's free
+// quota held up fine through this project's whole testing session, unlike the flagship models.
+#define GEMINI_MODEL "gemini-flash-lite-latest"
 
 // Finds a top-level JSON string value for `key` (e.g. `"text"`) and decodes the handful of
 // escape sequences Gemini's responses actually use. Not a general JSON parser -- just enough to
