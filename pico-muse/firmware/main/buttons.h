@@ -1,6 +1,6 @@
-// This carrier (Waveshare Pico-LCD-1.3) exposes 4 directional buttons --
-// not the 8-button + joystick variant some Waveshare boards have. Pin
-// numbers match Waveshare's official pinout table and demo code.
+// SEENGREAT Pico-1.3inch-LCD-Display pinout (confirmed from vendor wiki,
+// seengreat.com/wiki/168/pico-1-3inch-lcd-display): a 5-way joystick plus
+// 4 separate user buttons (K1-K4) -- not a simple 4-direction pad.
 #pragma once
 #include <stdbool.h>
 
@@ -9,6 +9,11 @@ typedef enum {
     BTN_DOWN,
     BTN_LEFT,
     BTN_RIGHT,
+    BTN_CENTER,
+    BTN_K1,
+    BTN_K2,
+    BTN_K3,
+    BTN_K4,
     BTN_COUNT,
 } button_t;
 

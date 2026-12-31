@@ -1,6 +1,7 @@
 /*
- * AiChat Gadget -- Raspberry Pi Pico WH (RP2040 + CYW43 WiFi) on a Waveshare
- * Pico-LCD-1.3 carrier (ST7789VW 240x240 IPS LCD, 4 directional buttons).
+ * AiChat Gadget -- Raspberry Pi Pico WH (RP2040 + CYW43 WiFi) on a SEENGREAT
+ * Pico-1.3inch-LCD-Display carrier (ST7789 240x240 IPS LCD, 5-way joystick
+ * + 4 user buttons K1-K4).
  *
  * Milestone 1 (WiFi): join WiFi, print the assigned IP over USB serial --
  * confirmed working on real hardware.
@@ -26,7 +27,7 @@
 // bring-up test (UP top, DOWN bottom, LEFT/RIGHT sides), with a 40px status
 // bar across the top showing WiFi state.
 #define STATUS_BAR_H 40
-#define SQ 90
+#define SQ 44
 
 static void draw_status_bar(bool wifi_ok, const ip4_addr_t *ip) {
     st7789_fill_rect(0, 0, ST7789_WIDTH, STATUS_BAR_H,
@@ -38,11 +39,21 @@ static void draw_status_bar(bool wifi_ok, const ip4_addr_t *ip) {
 
 static void draw_button_quadrant(button_t b, bool pressed) {
     int x, y;
+    // Joystick drawn as a cross cluster in the left/center area, K1-K4 drawn
+    // as a vertical stack on the right edge -- an approximate match to the
+    // physical layout, good enough to visually confirm each input works.
+    int cy = STATUS_BAR_H + (ST7789_HEIGHT - STATUS_BAR_H) / 2;
+    int cx = 70;
     switch (b) {
-        case BTN_UP:    x = (ST7789_WIDTH - SQ) / 2; y = STATUS_BAR_H + 10; break;
-        case BTN_DOWN:  x = (ST7789_WIDTH - SQ) / 2; y = ST7789_HEIGHT - SQ - 10; break;
-        case BTN_LEFT:  x = 10; y = (ST7789_HEIGHT + STATUS_BAR_H - SQ) / 2; break;
-        case BTN_RIGHT: x = ST7789_WIDTH - SQ - 10; y = (ST7789_HEIGHT + STATUS_BAR_H - SQ) / 2; break;
+        case BTN_UP:     x = cx;              y = cy - SQ - 6; break;
+        case BTN_DOWN:   x = cx;              y = cy + SQ + 6; break;
+        case BTN_LEFT:   x = cx - SQ - 6;     y = cy;          break;
+        case BTN_RIGHT:  x = cx + SQ + 6;     y = cy;          break;
+        case BTN_CENTER: x = cx;              y = cy;          break;
+        case BTN_K1:     x = ST7789_WIDTH - SQ - 10; y = STATUS_BAR_H + 10;  break;
+        case BTN_K2:     x = ST7789_WIDTH - SQ - 10; y = STATUS_BAR_H + 60;  break;
+        case BTN_K3:     x = ST7789_WIDTH - SQ - 10; y = STATUS_BAR_H + 110; break;
+        case BTN_K4:     x = ST7789_WIDTH - SQ - 10; y = STATUS_BAR_H + 160; break;
         default: return;
     }
     st7789_fill_rect(x, y, SQ, SQ, pressed ? ST7789_BLUE : ST7789_BLACK);
@@ -55,6 +66,23 @@ int main(void) {
 
     st7789_init();
     buttons_init();
+
+    // Unmistakable self-test: flash the whole screen through a few solid
+    // colors before settling into the status-bar UI. If this step isn't
+    // visible, the problem is in SPI/ST7789 init itself, not the UI design.
+    printf("Display self-test: RED\n");
+    st7789_fill_screen(ST7789_RED);
+    sleep_ms(1000);
+    printf("Display self-test: GREEN\n");
+    st7789_fill_screen(ST7789_GREEN);
+    sleep_ms(1000);
+    printf("Display self-test: BLUE\n");
+    st7789_fill_screen(ST7789_BLUE);
+    sleep_ms(1000);
+    printf("Display self-test: WHITE\n");
+    st7789_fill_screen(ST7789_WHITE);
+    sleep_ms(1000);
+
     st7789_fill_screen(ST7789_BLACK);
     draw_status_bar(false, NULL);
 
@@ -83,7 +111,8 @@ int main(void) {
             if (pressed != last_state[i]) {
                 draw_button_quadrant((button_t)i, pressed);
                 last_state[i] = pressed;
-                static const char *names[BTN_COUNT] = {"UP", "DOWN", "LEFT", "RIGHT"};
+                static const char *names[BTN_COUNT] = {
+                    "UP", "DOWN", "LEFT", "RIGHT", "CENTER", "K1", "K2", "K3", "K4"};
                 printf("Button %s: %s\n", names[i], pressed ? "pressed" : "released");
             }
         }

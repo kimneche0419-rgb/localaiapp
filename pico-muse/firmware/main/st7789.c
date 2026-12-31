@@ -3,17 +3,19 @@
 #include "pico/stdlib.h"
 #include "hardware/spi.h"
 
-// Waveshare Pico-LCD-1.3 pinout (same on Pico and Pico W):
-// DIN/MOSI -> GP11, CLK/SCK -> GP10, CS -> GP9, DC -> GP8, RST -> GP12,
-// BL (backlight) -> GP13. SPI1 is the hardware block whose default function
-// maps to GP10/GP11.
-#define PIN_MOSI 11
-#define PIN_SCK  10
-#define PIN_CS   9
-#define PIN_DC   8
+// SEENGREAT Pico-1.3inch-LCD-Display pinout (confirmed from vendor wiki,
+// seengreat.com/wiki/168/pico-1-3inch-lcd-display -- this board looks like a
+// Waveshare Pico-LCD-1.3 clone but wires the SPI/DC/CS pins differently):
+// SDA/MOSI -> GP7, SCK -> GP6, CS -> GP5, DC -> GP11, RST -> GP12,
+// BL (backlight) -> GP13. SPI0 is the hardware block whose default function
+// maps to GP6/GP7.
+#define PIN_MOSI 7
+#define PIN_SCK  6
+#define PIN_CS   5
+#define PIN_DC   11
 #define PIN_RST  12
 #define PIN_BL   13
-#define SPI_PORT spi1
+#define SPI_PORT spi0
 
 static inline void cs_select(void) { gpio_put(PIN_CS, 0); }
 static inline void cs_deselect(void) { gpio_put(PIN_CS, 1); }
@@ -60,9 +62,9 @@ void st7789_init(void) {
     gpio_init(PIN_RST); gpio_set_dir(PIN_RST, GPIO_OUT);
     gpio_init(PIN_BL);  gpio_set_dir(PIN_BL, GPIO_OUT);  gpio_put(PIN_BL, 1); // full brightness
 
-    gpio_put(PIN_RST, 1); sleep_ms(10);
-    gpio_put(PIN_RST, 0); sleep_ms(10);
-    gpio_put(PIN_RST, 1); sleep_ms(10);
+    gpio_put(PIN_RST, 1); sleep_ms(50);
+    gpio_put(PIN_RST, 0); sleep_ms(50);
+    gpio_put(PIN_RST, 1); sleep_ms(150);
 
     // Register sequence ported verbatim from Waveshare's own demo.
     write_cmd(0x36); write_data_byte(0x70);
