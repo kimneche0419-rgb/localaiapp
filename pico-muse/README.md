@@ -4,6 +4,23 @@ Meta의 "뮤즈 참(Muse Charm)"처럼, 폰 없이도 독립 실행되는 AI 전
 목표로 함. AiChat 앱 본체와 같은 포지셔닝: **무한 토큰(API 요금 없음) + 완전
 오프라인 온디바이스 AI** — 클라우드 서버/계정/로그인 전부 없음.
 
+## 두 가지 펌웨어 — 완전 오프라인 토이 모델 vs 진짜 Gemini 채팅
+
+같은 화면(대화창+자판) UI를 공유하는 펌웨어 두 개를 따로 빌드함, 트레이드오프가
+완전히 달라서 하나로 합치지 않음:
+
+| | `firmware/llm/` (`aichat_llm_demo`) | `firmware/gemini/` (`aichat_gemini_chat`) |
+|---|---|---|
+| 모델 | stories260K (26만 파라미터, 보드에 내장) | Gemini API (구글 서버) |
+| 네트워크 | 불필요 — 완전 오프라인 | WiFi 필수 |
+| 계정/과금 | 없음 | 구글 API 키 필요, 호출당 과금 |
+| 답변 품질 | 동화 이어쓰기 수준 (토이 모델) | 실제 대화형 AI 품질 |
+
+"재미나이 같은 채팅 AI를 원한다"는 요청에서 시작됨 — 이 칩(RP2040, 264KB RAM,
+FPU 없음)엔 물리적으로 그 정도 모델이 안 들어가서(최소 수십억 파라미터 필요,
+우리 칩 예산의 ~1만 배), 오프라인 유지냐 Gemini API로 가냐를 사용자에게
+직접 물어봤고 "둘 다"로 답해서 별도 펌웨어 두 개로 분리함.
+
 ## 보드: Pico WH + SEENGREAT Pico-1.3inch-LCD-Display (ESP32-S3-N16R8에서 변경)
 
 처음엔 ESP32-S3-N16R8로 시작했다가, **Raspberry Pi Pico WH**로 바꿈.
@@ -153,6 +170,59 @@ cmake -S firmware -B firmware/build && cmake --build firmware/build -j4
 #    유지된 채로 펌웨어 UF2를 이어서 복사(이번엔 정상 재부팅됨).
 cp /tmp/aichat_model.uf2 /Volumes/RPI-RP2/
 cp firmware/build/llm/aichat_llm_demo.uf2 /Volumes/RPI-RP2/
+```
+
+- **채팅 UI로 전환, 화면 겹침 버그 발견+수정**: 처음엔 "프리셋 문장 선택" 메뉴
+  방식이었다가, 사용자가 "채팅처럼 쓰고 싶다"고 해서 항상 떠 있는 자판 +
+  대화창(You/AI) 구조로 바꿈. 바꾼 직후 두 번째 대화를 보내면 화면이 깨지는
+  버그 발생 — 원인은 글자 수 기준 트림이 실제 줄바꿈(단어 경계 없이 글자 수로만
+  wrap)을 반영 못 해서, 화면에 보이는 줄 수를 넘는 걸 못 걸러낸 것. 실제 보이는
+  줄 수까지 시뮬레이션해서 트림하도록 고치고, 추가로 "최신 대화 1턴만 표시"로
+  바꿔서 화면이 작아서 생기는 혼란 자체를 없앰.
+
+## Gemini API 채팅 (`firmware/gemini/`) — 진짜 대화형 AI를 원할 때
+
+같은 자판+대화창 UI를 그대로 쓰되, stories260K 대신 WiFi로 Gemini API를 호출함.
+"재미나이 같은 채팅 AI 원해" 요청에서 시작 — 이 칩엔 그 정도 모델이 물리적으로
+안 들어가므로, 오프라인 유지 vs API 전환을 물어봤고 "둘 다"로 답해서 별도
+펌웨어로 분리함 (위 표 참고).
+
+- **TLS 클라이언트**: lwIP의 `altcp_tls`(mbedtls 백엔드)로 직접 구현, 공식
+  pico-examples의 `pico_w/wifi/tls_client/tls_common.c` (BSD-3-Clause) 연결
+  처리 패턴을 따름. `mbedtls_config.h`/TLS 관련 `lwipopts.h` 설정도 같은 공식
+  예제에서 그대로 가져옴 (수백 개의 `MBEDTLS_*` 매크로를 직접 고르는 건
+  재발명할 이유가 없는 보일러플레이트라 공식 출처를 그대로 신뢰).
+- **보안 트레이드오프 (의도적, 숨기지 않음)**: 인증서 검증을 안 함
+  (`MBEDTLS_SSL_VERIFY_OPTIONAL`, CA 인증서 미탑재) — 신뢰하는 집 WiFi에서
+  취미 프로젝트로 쓰기엔 괜찮지만, 같은 WiFi의 악의적인 기기가 API 키/응답을
+  가로챌 수 있다는 뜻. 민감한 용도로는 CA 인증서 검증을 켜야 함.
+- **실기 브링업 중 발견한 진짜 버그 — 초기화 순서가 보드를 완전히 멈춤**:
+  `st7789_init()`/`buttons_init()`을 `cyw43_arch_init()`보다 먼저 부르면
+  (`firmware/main/`, `firmware/llm/`에선 멀쩡히 되던 순서) 이 펌웨어에서는
+  보드가 완전히 조용해짐 — 시리얼 출력 0바이트, USB 장치 자체가 아예 안 잡힘.
+  이진 탐색으로 원인 좁힘: ① WiFi 연결 로직만 있는 최소 빌드 → 정상 동작
+  ② 거기에 디스플레이 초기화를 "먼저" 추가 → 재현 ③ 순서를 뒤집어(WiFi 먼저)
+  같은 디스플레이 코드 추가 → 정상 동작. 이 프로젝트만 쓰는 더 큰
+  `lwipopts.h`(TLS용 `TCP_WND=32768`)와 mbedtls 링크 조합이 원인으로 추정 —
+  `firmware/main/`, `firmware/llm/`은 이 제약이 없어서 디스플레이를 먼저 초기화
+  해도 괜찮음. 최종 코드는 WiFi 연결 완료 후 디스플레이를 초기화하도록 재배치.
+- **실제 하드웨어 검증 완료**: WiFi 연결 → 자판으로 "hello" 입력 → Gemini API가
+  `gemini-2.0-flash`는 단종됐다며 `gemini-3.8-flash`를 쓰라는 에러를 반환 (모델명
+  빼고는 TLS/DNS/JSON 파싱 전부 정상 동작했다는 뜻) → 모델명 수정 후 재시도 →
+  실제 응답 수신: `"Hello! How can I help you today?"`.
+
+### 빌드 및 플래시 (`firmware/gemini/`)
+
+```bash
+# wifi_config.h (firmware/main/, gitignored)에 GEMINI_API_KEY 추가 필요 --
+# aistudio.google.com/apikey 에서 무료로 발급 (구글 계정만 있으면 됨)
+
+export PICO_SDK_PATH=~/pico/pico-sdk
+export PATH="$HOME/pico/arm-gnu-toolchain-14.2.rel1-darwin-arm64-arm-none-eabi/bin:$PATH"
+cmake -S firmware -B firmware/build && cmake --build firmware/build -j4 --target aichat_gemini_chat
+# -> firmware/build/gemini/aichat_gemini_chat.uf2 (~950KB -- TLS/mbedtls makes it much bigger
+#    than the other two firmwares; a plain `cp` to RPI-RP2 has silently truncated this file more
+#    than once during testing -- `dd` or verifying the copy completed is safer for this one)
 ```
 
 ## 다음 단계
