@@ -13,13 +13,17 @@
  * Every exchange is also logged to the AiChat conversation-log server (log_client.c) so it's
  * not lost when the board loses power -- see server/pico-log/README.md for what that is.
  *
- * Also supports: a Korean on-screen keyboard (K3 toggles English/Korean, composing jamo into
- * syllables live via hangul_ime.c -- see st7789_text.c/hangul_font.h for the matching Hangul
- * display glyphs, a GNU Unifont subset), an always-visible WiFi signal + clock strip under the
- * status bar (clock via one-shot SNTP fetch at boot, see ntp_client.c -- the board has no
- * battery-backed RTC so it free-runs from that single sync using the SDK's millisecond timer),
- * and a Settings screen (K4) to flip the keyboard language without needing to send a message
- * first.
+ * Also supports: a Korean on-screen keyboard (K3 cycles English -> English CAPS -> Numeric ->
+ * Korean -> ..., composing jamo into syllables live via hangul_ime.c -- see
+ * st7789_text.c/hangul_font.h for the matching Hangul display glyphs, a GNU Unifont subset), an
+ * uppercase English grid (no physical shift key, so it's its own cycle step rather than a
+ * modifier -- every button is already bound to something else), a numeric/symbol keyboard
+ * (digits plus the punctuation a chat message most plausibly needs) for faster entry of numbers
+ * than hunting them across the English letter grid, an always-visible WiFi signal + clock strip
+ * under the status bar (clock via one-shot SNTP fetch at boot, see ntp_client.c -- the board has
+ * no battery-backed RTC so it free-runs from that single sync using the SDK's millisecond
+ * timer), and a Settings screen (K4) to cycle the keyboard language without needing to send a
+ * message first.
  */
 #include <stdio.h>
 #include <string.h>
@@ -64,7 +68,7 @@
 #define COLOR_STATUS_ERROR ST7789_RGB565(255, 95, 95)
 #define COLOR_STATUS_TEXT_DARK ST7789_RGB565(20, 20, 20)
 
-typedef enum { LANG_EN, LANG_KO } kb_lang_t;
+typedef enum { LANG_EN, LANG_EN_UPPER, LANG_KO, LANG_NUM } kb_lang_t;
 typedef enum {
     SCREEN_CHAT,
     SCREEN_SETTINGS,
@@ -93,6 +97,21 @@ static const char EN_GRID_ACTUAL[EN_GRID_ROWS][EN_GRID_COLS] = {
     {'o', 'p', 'q', 'r', 's', 't', 'u'},
     {'v', 'w', 'x', 'y', 'z', ' ', '.'},
 };
+// Uppercase variant of the same grid (same layout/dimensions, just capital letters) -- selected
+// via LANG_EN_UPPER rather than a shift button, since every physical button is already bound to
+// something else (K1 backspace, K2 send/confirm, K3 language cycle, K4 settings).
+static const char EN_GRID_DISPLAY_UPPER[EN_GRID_ROWS][EN_GRID_COLS] = {
+    {'A', 'B', 'C', 'D', 'E', 'F', 'G'},
+    {'H', 'I', 'J', 'K', 'L', 'M', 'N'},
+    {'O', 'P', 'Q', 'R', 'S', 'T', 'U'},
+    {'V', 'W', 'X', 'Y', 'Z', '_', '.'},
+};
+static const char EN_GRID_ACTUAL_UPPER[EN_GRID_ROWS][EN_GRID_COLS] = {
+    {'A', 'B', 'C', 'D', 'E', 'F', 'G'},
+    {'H', 'I', 'J', 'K', 'L', 'M', 'N'},
+    {'O', 'P', 'Q', 'R', 'S', 'T', 'U'},
+    {'V', 'W', 'X', 'Y', 'Z', ' ', '.'},
+};
 #define EN_CELL_W 30
 #define EN_CELL_H 20
 #define EN_SCALE 2
@@ -113,9 +132,35 @@ static unsigned int ko_cell_codepoint(int index) {
     return 0;
 }
 
-static int grid_rows(void) { return s_lang == LANG_EN ? EN_GRID_ROWS : KO_GRID_ROWS; }
-static int grid_cols(void) { return s_lang == LANG_EN ? EN_GRID_COLS : KO_GRID_COLS; }
-static int grid_top(void) { return ST7789_HEIGHT - grid_rows() * (s_lang == LANG_EN ? EN_CELL_H : KO_CELL_H); }
+// --- Numeric/symbol keyboard grid: digits plus the punctuation a chat message most plausibly
+// needs (not a full symbol set -- there's no room for that and still fit one screen). ---
+#define NUM_GRID_COLS 5
+#define NUM_GRID_ROWS 3
+static const char NUM_GRID_DISPLAY[NUM_GRID_ROWS][NUM_GRID_COLS] = {
+    {'1', '2', '3', '4', '5'},
+    {'6', '7', '8', '9', '0'},
+    {'-', '.', ',', '?', '!'},
+};
+#define NUM_CELL_W 42
+#define NUM_CELL_H 20
+#define NUM_SCALE 2
+
+static int grid_rows(void) {
+    if (s_lang == LANG_EN || s_lang == LANG_EN_UPPER) return EN_GRID_ROWS;
+    if (s_lang == LANG_NUM) return NUM_GRID_ROWS;
+    return KO_GRID_ROWS;
+}
+static int grid_cols(void) {
+    if (s_lang == LANG_EN || s_lang == LANG_EN_UPPER) return EN_GRID_COLS;
+    if (s_lang == LANG_NUM) return NUM_GRID_COLS;
+    return KO_GRID_COLS;
+}
+static int cell_h(void) {
+    if (s_lang == LANG_EN || s_lang == LANG_EN_UPPER) return EN_CELL_H;
+    if (s_lang == LANG_NUM) return NUM_CELL_H;
+    return KO_CELL_H;
+}
+static int grid_top(void) { return ST7789_HEIGHT - grid_rows() * cell_h(); }
 
 #define TYPED_PREVIEW_Y (grid_top() - LINE_H - 2)
 #define TRANSCRIPT_TOP (STATUS_BAR_H + 2)
@@ -280,7 +325,8 @@ static void draw_typed_preview(void) {
 
 static void draw_keyboard(void) {
     st7789_fill_rect(0, grid_top(), ST7789_WIDTH, ST7789_HEIGHT - grid_top(), COLOR_BG);
-    if (s_lang == LANG_EN) {
+    if (s_lang == LANG_EN || s_lang == LANG_EN_UPPER) {
+        const char (*display)[EN_GRID_COLS] = (s_lang == LANG_EN_UPPER) ? EN_GRID_DISPLAY_UPPER : EN_GRID_DISPLAY;
         for (int r = 0; r < EN_GRID_ROWS; r++) {
             for (int c = 0; c < EN_GRID_COLS; c++) {
                 int x = c * EN_CELL_W, y = grid_top() + r * EN_CELL_H;
@@ -288,8 +334,22 @@ static void draw_keyboard(void) {
                 uint16_t bg = is_cursor ? COLOR_KB_SEL_BG : COLOR_KB_PANEL;
                 uint16_t fg = is_cursor ? COLOR_KB_SEL_FG : COLOR_KB_TEXT;
                 st7789_fill_rect(x + 1, y + 1, EN_CELL_W - 2, EN_CELL_H - 2, bg);
-                char cell[2] = {EN_GRID_DISPLAY[r][c], '\0'};
+                char cell[2] = {display[r][c], '\0'};
                 st7789_draw_text(x + 8, y + 3, cell, EN_SCALE, fg, bg, EN_CELL_W);
+            }
+        }
+        return;
+    }
+    if (s_lang == LANG_NUM) {
+        for (int r = 0; r < NUM_GRID_ROWS; r++) {
+            for (int c = 0; c < NUM_GRID_COLS; c++) {
+                int x = c * NUM_CELL_W, y = grid_top() + r * NUM_CELL_H;
+                bool is_cursor = (r == s_cursor_row && c == s_cursor_col);
+                uint16_t bg = is_cursor ? COLOR_KB_SEL_BG : COLOR_KB_PANEL;
+                uint16_t fg = is_cursor ? COLOR_KB_SEL_FG : COLOR_KB_TEXT;
+                st7789_fill_rect(x + 1, y + 1, NUM_CELL_W - 2, NUM_CELL_H - 2, bg);
+                char cell[2] = {NUM_GRID_DISPLAY[r][c], '\0'};
+                st7789_draw_text(x + 14, y + 3, cell, NUM_SCALE, fg, bg, NUM_CELL_W);
             }
         }
         return;
@@ -412,7 +472,14 @@ static void draw_settings(void) {
     st7789_draw_text(8, 44, ip_line, TEXT_SCALE, COLOR_TEXT_DIM, COLOR_BG, ST7789_WIDTH - 16);
 
     char lang_line[32];
-    snprintf(lang_line, sizeof(lang_line), "Keyboard: %s", s_lang == LANG_EN ? "English" : "Korean");
+    const char *lang_name;
+    switch (s_lang) {
+    case LANG_EN: lang_name = "English"; break;
+    case LANG_EN_UPPER: lang_name = "English (CAPS)"; break;
+    case LANG_NUM: lang_name = "Numeric"; break;
+    case LANG_KO: default: lang_name = "Korean"; break;
+    }
+    snprintf(lang_line, sizeof(lang_line), "Keyboard: %s", lang_name);
     const char *items[SETTINGS_ITEM_COUNT] = {
         lang_line, "WiFi network", "Resync time", "Clear chat", "Back"};
     for (int i = 0; i < SETTINGS_ITEM_COUNT; i++) {
@@ -540,18 +607,36 @@ static void attempt_wifi_connect_and_save(void) {
 static void handle_keyboard_nav(bool up_edge, bool down_edge, bool left_edge, bool right_edge,
                                  bool center_edge, bool k1_edge, bool k3_edge) {
     if (k3_edge) {
-        s_lang = (s_lang == LANG_EN) ? LANG_KO : LANG_EN;
+        switch (s_lang) {
+        case LANG_EN: s_lang = LANG_EN_UPPER; break;
+        case LANG_EN_UPPER: s_lang = LANG_NUM; break;
+        case LANG_NUM: s_lang = LANG_KO; break;
+        case LANG_KO: default: s_lang = LANG_EN; break;
+        }
+        s_cursor_row = 0;
+        s_cursor_col = 0;
         hangul_ime_reset(&s_ime);
         draw_keyboard();
         draw_typed_preview();
     }
-    if (s_lang == LANG_EN) {
+    if (s_lang == LANG_EN || s_lang == LANG_EN_UPPER) {
+        const char (*actual)[EN_GRID_COLS] = (s_lang == LANG_EN_UPPER) ? EN_GRID_ACTUAL_UPPER : EN_GRID_ACTUAL;
         if (up_edge) s_cursor_row = (s_cursor_row - 1 + EN_GRID_ROWS) % EN_GRID_ROWS;
         if (down_edge) s_cursor_row = (s_cursor_row + 1) % EN_GRID_ROWS;
         if (left_edge) s_cursor_col = (s_cursor_col - 1 + EN_GRID_COLS) % EN_GRID_COLS;
         if (right_edge) s_cursor_col = (s_cursor_col + 1) % EN_GRID_COLS;
         if (center_edge && s_typed_len < MAX_TYPED_BYTES) {
-            s_typed[s_typed_len++] = EN_GRID_ACTUAL[s_cursor_row][s_cursor_col];
+            s_typed[s_typed_len++] = actual[s_cursor_row][s_cursor_col];
+            s_typed[s_typed_len] = '\0';
+        }
+        if (k1_edge && s_typed_len > 0) s_typed[--s_typed_len] = '\0';
+    } else if (s_lang == LANG_NUM) {
+        if (up_edge) s_cursor_row = (s_cursor_row - 1 + NUM_GRID_ROWS) % NUM_GRID_ROWS;
+        if (down_edge) s_cursor_row = (s_cursor_row + 1) % NUM_GRID_ROWS;
+        if (left_edge) s_cursor_col = (s_cursor_col - 1 + NUM_GRID_COLS) % NUM_GRID_COLS;
+        if (right_edge) s_cursor_col = (s_cursor_col + 1) % NUM_GRID_COLS;
+        if (center_edge && s_typed_len < MAX_TYPED_BYTES) {
+            s_typed[s_typed_len++] = NUM_GRID_DISPLAY[s_cursor_row][s_cursor_col];
             s_typed[s_typed_len] = '\0';
         }
         if (k1_edge && s_typed_len > 0) s_typed[--s_typed_len] = '\0';
@@ -678,7 +763,12 @@ int main(void) {
             if (down_edge) s_settings_cursor = (s_settings_cursor + 1) % SETTINGS_ITEM_COUNT;
             if (center_edge) {
                 if (s_settings_cursor == SETTINGS_ITEM_LANGUAGE) {
-                    s_lang = (s_lang == LANG_EN) ? LANG_KO : LANG_EN;
+                    switch (s_lang) {
+                    case LANG_EN: s_lang = LANG_EN_UPPER; break;
+                    case LANG_EN_UPPER: s_lang = LANG_NUM; break;
+                    case LANG_NUM: s_lang = LANG_KO; break;
+                    case LANG_KO: default: s_lang = LANG_EN; break;
+                    }
                     hangul_ime_reset(&s_ime);
                 } else if (s_settings_cursor == SETTINGS_ITEM_WIFI_NETWORK) {
                     enter_wifi_ssid();
