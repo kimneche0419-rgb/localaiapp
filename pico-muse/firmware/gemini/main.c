@@ -371,9 +371,20 @@ static void draw_keyboard(void) {
     }
 }
 
-#define CHAR_SIZE 32
+#define CHAR_SIZE 36 // near STATUS_MSG_H's full 40px, leaving a small margin -- as big as the
+                     // persistent status-bar icon can get without growing the bar itself and
+                     // eating into the already-tight AI reply text budget below it
 #define CHAR_X (ST7789_WIDTH - CHAR_SIZE - 4)
 #define CHAR_Y ((STATUS_MSG_H - CHAR_SIZE) / 2)
+#define BIG_CHAR_SIZE 96 // the temporary "character pops up and talks" overlay shown over the
+                          // transcript area after a reply -- 3x the status-bar icon, comfortably
+                          // inside the 240x240 screen
+
+// Remembered so the idle "mascot dozes off" timeout (main loop) can redraw just the small icon
+// later -- both to go sleepy and to wake back up to whatever face was actually showing before,
+// without repainting the whole status bar (which would also require re-deciding the label text).
+static uint16_t s_current_status_color = 0;
+static face_state_t s_current_face = FACE_IDLE;
 
 static void set_status(uint16_t color, uint16_t text_color, const char *label, face_state_t face) {
     st7789_fill_rect(0, 0, ST7789_WIDTH, STATUS_MSG_H, color);
@@ -383,6 +394,8 @@ static void set_status(uint16_t color, uint16_t text_color, const char *label, f
     st7789_draw_text(8, (STATUS_MSG_H - 8) / 2, label, TEXT_SCALE, text_color, color,
                       CHAR_X - 16);
     character_draw(CHAR_X, CHAR_Y, CHAR_SIZE, color, face);
+    s_current_status_color = color;
+    s_current_face = face;
 }
 
 // Always-visible WiFi signal strength + clock strip, separate from the colored status message
@@ -411,7 +424,13 @@ static void draw_info_row(void) {
     if (!linked) {
         snprintf(wifi_part, sizeof(wifi_part), "WiFi: down");
     } else if (have_rssi) {
-        snprintf(wifi_part, sizeof(wifi_part), "%.14s %ddBm", s_wifi_ssid, (int)rssi);
+        // Real RSSI readings drift by a few dBm from ordinary radio noise even sitting still --
+        // rounded to the nearest 4dBm bucket here so that noise alone doesn't keep producing a
+        // "changed" string every 10s and defeating draw_info_row's whole point (this was the
+        // actual remaining source of the screen still looking like it flickered at idle, after
+        // the clock-only redraw was already fixed).
+        int bucketed_rssi = ((int)rssi / 4) * 4;
+        snprintf(wifi_part, sizeof(wifi_part), "%.14s %ddBm", s_wifi_ssid, bucketed_rssi);
     } else {
         snprintf(wifi_part, sizeof(wifi_part), "%.14s up", s_wifi_ssid);
     }
@@ -434,27 +453,56 @@ static void draw_info_row(void) {
     s_last_info_line[sizeof(s_last_info_line) - 1] = '\0';
 }
 
+// Alternates which settled expression a successful reply ends on -- always FACE_HAPPY made the
+// mascot feel static/lifeless across a long conversation, so every other reply winks instead.
+static int s_happy_variant_counter = 0;
+
 static void send_message(void) {
     if (s_lang == LANG_KO) {
         hangul_ime_result_t r = hangul_ime_finalize(&s_ime);
         for (int i = 0; i < r.n_finalized; i++) append_utf8(s_typed, &s_typed_len, sizeof(s_typed), r.finalized[i]);
     }
     draw_transcript(); // show "You: ..." immediately, AI side still blank from the previous turn
-    set_status(COLOR_STATUS_BUSY, COLOR_STATUS_TEXT_DARK, "Asking Gemini...", FACE_THINKING);
+    set_status(COLOR_STATUS_BUSY, COLOR_STATUS_TEXT_DARK, "Asking Gemini...", FACE_SURPRISED);
+    sleep_ms(250); // a quick "oh!" reaction to being asked something, before settling into the
+                   // actual wait -- purely cosmetic, doesn't delay the request itself
+    character_draw(CHAR_X, CHAR_Y, CHAR_SIZE, COLOR_STATUS_BUSY, FACE_THINKING);
     printf("\n--- asking Gemini: \"%s\" ---\n", s_typed);
     bool ok = gemini_chat(GEMINI_API_KEY, s_typed, s_reply_buf, sizeof(s_reply_buf));
     printf("%s: %s\n", ok ? "reply" : "error", s_reply_buf);
-    set_status(ok ? COLOR_STATUS_READY : COLOR_STATUS_ERROR, COLOR_STATUS_TEXT_DARK,
-               ok ? "AiChat - ready" : "AiChat - error", ok ? FACE_TALKING_B : FACE_SAD);
-    draw_info_row();
 
-    draw_transcript(); // show the reply text at the same moment the mascot starts "talking"
     if (ok) {
-        character_talk_animation(CHAR_X, CHAR_Y, CHAR_SIZE, COLOR_STATUS_READY);
-        character_draw(CHAR_X, CHAR_Y, CHAR_SIZE, COLOR_STATUS_READY, FACE_HAPPY);
+        draw_transcript(); // show the reply text before the character pops up to "talk" about it
+        int popup_cx = ST7789_WIDTH / 2, popup_cy = (STATUS_BAR_H + ST7789_HEIGHT) / 2;
+        character_big_talk_popup(popup_cx, popup_cy, BIG_CHAR_SIZE, COLOR_BG);
+        // Blank the popup's exact box back to background FIRST, before any of the targeted
+        // partial redraws below -- those each own a specific y-range (status bar, info row,
+        // transcript, typed-preview, keyboard) with a couple of 1-2px seams between them that
+        // none of them individually clear, and the popup's circle painted right through those
+        // seams too. Wiping the whole box uniformly here means every such seam ends up as the
+        // correct plain background instead of a thin leftover line from the popup.
+        st7789_fill_rect(popup_cx - BIG_CHAR_SIZE / 2, popup_cy - BIG_CHAR_SIZE / 2, BIG_CHAR_SIZE,
+                          BIG_CHAR_SIZE, COLOR_BG);
+        // The popup overlaid the status bar, info row, part of the transcript, and part of the
+        // keyboard -- all of that needs a real redraw now, not just the small status-bar icon.
+        face_state_t settle = (s_happy_variant_counter++ % 2 == 0) ? FACE_HAPPY : FACE_WINK;
+        set_status(COLOR_STATUS_READY, COLOR_STATUS_TEXT_DARK, "AiChat - ready", settle);
+        s_last_info_line[0] = '\0'; // the popup wiped this row's actual pixels too
+        draw_info_row();
+        // The popup (y 99-195 at its current position/size) fully covers the typed-preview
+        // line's row (y 140-160, between TRANSCRIPT_BOTTOM and grid_top()) -- draw_transcript()
+        // and draw_keyboard() below don't touch that gap, so without this call leftover popup
+        // pixels sat there uncleared after every successful reply.
+        draw_typed_preview();
+        draw_transcript();
+        draw_keyboard();
         bool logged = log_message(LOG_SERVER_URL, LOG_SERVER_TOKEN, "user", s_typed) &&
                       log_message(LOG_SERVER_URL, LOG_SERVER_TOKEN, "ai", s_reply_buf);
         printf("log: %s\n", logged ? "ok" : "failed (conversation still shown on screen)");
+    } else {
+        set_status(COLOR_STATUS_ERROR, COLOR_STATUS_TEXT_DARK, "AiChat - error", FACE_SAD);
+        draw_info_row();
+        draw_transcript();
     }
 
     s_typed_len = 0;
@@ -742,6 +790,11 @@ int main(void) {
     bool last_up = false, last_down = false, last_left = false, last_right = false;
     bool last_center = false, last_k1 = false, last_k2 = false, last_k3 = false, last_k4 = false;
     uint32_t last_info_update_ms = to_ms_since_boot(get_absolute_time());
+    // If nobody touches a button for a while on the chat screen, the mascot dozes off -- purely
+    // cosmetic (doesn't affect anything else), reset on any button edge below.
+    uint32_t last_activity_ms = to_ms_since_boot(get_absolute_time());
+    bool is_sleepy = false;
+    #define IDLE_SLEEPY_MS 20000
     while (true) {
         bool up = button_pressed(BTN_UP);
         bool down = button_pressed(BTN_DOWN);
@@ -832,13 +885,31 @@ int main(void) {
         last_center = center; last_k1 = k1; last_k2 = k2; last_k3 = k3; last_k4 = k4;
 
         uint32_t now_ms = to_ms_since_boot(get_absolute_time());
-        // The clock only has minute resolution (HH:MM, see draw_info_row) and RSSI doesn't need
-        // sub-second freshness either -- redrawing every 1000ms was wiping this whole row to the
-        // background color and repainting identical text 59 times out of every 60, which is
-        // exactly what showed up as the screen "flickering": a full-width blank-then-redraw the
-        // user could see happening once a second, all the time, for no visible benefit. Once
-        // every 10s still keeps both fields reasonably live without that constant visible wipe.
-        if (s_screen == SCREEN_CHAT && now_ms - last_info_update_ms >= 10000) {
+        bool any_edge = up_edge || down_edge || left_edge || right_edge || center_edge ||
+                        k1_edge || k2_edge || k3_edge || k4_edge;
+        if (any_edge) {
+            last_activity_ms = now_ms;
+            if (is_sleepy) {
+                is_sleepy = false;
+                if (s_screen == SCREEN_CHAT)
+                    character_draw(CHAR_X, CHAR_Y, CHAR_SIZE, s_current_status_color, s_current_face);
+            }
+        } else if (!is_sleepy && s_screen == SCREEN_CHAT &&
+                   now_ms - last_activity_ms >= IDLE_SLEEPY_MS) {
+            is_sleepy = true;
+            character_draw(CHAR_X, CHAR_Y, CHAR_SIZE, s_current_status_color, FACE_SLEEPY);
+        }
+        // The clock only has minute resolution (HH:MM, see draw_info_row) -- redrawing every
+        // 1000ms was wiping this whole row to the background color and repainting identical
+        // text 59 times out of every 60, which is exactly what showed up as the screen
+        // "flickering": a full-width blank-then-redraw the user could see happening once a
+        // second, all the time, for no visible benefit. A 10s interval alone wasn't enough
+        // (still flickered) because real RSSI readings drift by a few dBm from ordinary radio
+        // noise even sitting still, so the "did the text change" check kept finding a change
+        // every single cycle anyway -- RSSI is now bucketed to 4dBm steps (see above) *and* this
+        // interval is widened to match the clock's actual 60s resolution, so a redraw is now
+        // only even attempted once a minute, not six times as often.
+        if (s_screen == SCREEN_CHAT && now_ms - last_info_update_ms >= 60000) {
             draw_info_row();
             last_info_update_ms = now_ms;
         }
