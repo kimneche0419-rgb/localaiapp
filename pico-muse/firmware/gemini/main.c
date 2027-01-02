@@ -387,8 +387,13 @@ static void set_status(uint16_t color, uint16_t text_color, const char *label, f
 
 // Always-visible WiFi signal strength + clock strip, separate from the colored status message
 // above it so it doesn't get wiped out every time set_status() changes the main label.
+// Remembers the last string it actually painted so a call with nothing new to show (most of
+// them -- the clock only has minute resolution) is a no-op instead of an unconditional
+// blank-then-redraw of the whole row, which is what made the display look like it was
+// constantly flickering.
+static char s_last_info_line[48] = "";
+
 static void draw_info_row(void) {
-    st7789_fill_rect(0, STATUS_MSG_H, ST7789_WIDTH, INFO_ROW_H, COLOR_BG);
     char line[48];
     int32_t rssi = 0;
     bool have_rssi = cyw43_wifi_get_rssi(&cyw43_state, &rssi) == 0;
@@ -420,8 +425,13 @@ static void draw_info_row(void) {
                  (unsigned)(kst_seconds_of_day / 3600), (unsigned)((kst_seconds_of_day / 60) % 60));
     }
     snprintf(line, sizeof(line), "%s  %s", wifi_part, clock_part);
+    if (strcmp(line, s_last_info_line) == 0) return; // nothing actually changed -- skip the
+                                                       // wipe+redraw entirely
+    st7789_fill_rect(0, STATUS_MSG_H, ST7789_WIDTH, INFO_ROW_H, COLOR_BG);
     st7789_draw_text(8, STATUS_MSG_H + 3, line, TEXT_SCALE, COLOR_TEXT_DIM, COLOR_BG,
                       ST7789_WIDTH - 16);
+    strncpy(s_last_info_line, line, sizeof(s_last_info_line) - 1);
+    s_last_info_line[sizeof(s_last_info_line) - 1] = '\0';
 }
 
 static void send_message(void) {
@@ -522,6 +532,9 @@ static void exit_settings(void) {
     s_screen = SCREEN_CHAT;
     st7789_fill_screen(COLOR_BG);
     set_status(COLOR_STATUS_READY, COLOR_STATUS_TEXT_DARK, "AiChat - ready", FACE_IDLE);
+    s_last_info_line[0] = '\0'; // the fill_screen above actually wiped this row's pixels, so
+                                // draw_info_row's "unchanged, skip redraw" cache must not think
+                                // the old text is still on screen
     draw_info_row();
     draw_transcript();
     draw_typed_preview();
@@ -819,7 +832,13 @@ int main(void) {
         last_center = center; last_k1 = k1; last_k2 = k2; last_k3 = k3; last_k4 = k4;
 
         uint32_t now_ms = to_ms_since_boot(get_absolute_time());
-        if (s_screen == SCREEN_CHAT && now_ms - last_info_update_ms >= 1000) {
+        // The clock only has minute resolution (HH:MM, see draw_info_row) and RSSI doesn't need
+        // sub-second freshness either -- redrawing every 1000ms was wiping this whole row to the
+        // background color and repainting identical text 59 times out of every 60, which is
+        // exactly what showed up as the screen "flickering": a full-width blank-then-redraw the
+        // user could see happening once a second, all the time, for no visible benefit. Once
+        // every 10s still keeps both fields reasonably live without that constant visible wipe.
+        if (s_screen == SCREEN_CHAT && now_ms - last_info_update_ms >= 10000) {
             draw_info_row();
             last_info_update_ms = now_ms;
         }
