@@ -5,11 +5,17 @@
 #include "https_client.h"
 
 #define GEMINI_HOST "generativelanguage.googleapis.com"
-// "-latest" alias instead of a pinned version: auto-follows whatever Gemini currently retires
-// old models into (gemini-2.0-flash got retired mid-session; then gemini-3.8-flash, while still
-// valid, turned out to have a 17-hour free-tier quota wait once exhausted) -- flash-lite's free
-// quota held up fine through this project's whole testing session, unlike the flagship models.
-#define GEMINI_MODEL "gemini-flash-lite-latest"
+// Picking the cheapest flash-lite model ($0.10/$0.40 per 1M in/out tokens per
+// ai.google.dev/gemini-api/docs/pricing, Jan 2027) looked right on paper -- gemini-2.5-flash-lite
+// -- but the API itself rejected every real request against this key with "this model ... is no
+// longer available to new users. Please update your code to use models/gemini-3.5-flash-lite",
+// even though /v1beta/models still lists 2.5-flash-lite as a valid, generateContent-capable
+// model name (it's listed but gated off for accounts that never used it before). The API's own
+// runtime error is the source of truth here, not the static model list or the pricing table, so
+// this is pinned to gemini-3.5-flash-lite ($0.30/$2.50 -- still the cheapest *actually usable*
+// flash-lite generation for this key) instead. If this key's access changes later, re-check with
+// a real request before trusting either the pricing page or /v1beta/models alone.
+#define GEMINI_MODEL "gemini-3.5-flash-lite"
 
 // Finds a top-level JSON string value for `key` (e.g. `"text"`) and decodes the handful of
 // escape sequences Gemini's responses actually use. Not a general JSON parser -- just enough to

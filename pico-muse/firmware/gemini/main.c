@@ -40,6 +40,7 @@
 #include "st7789.h"
 #include "st7789_text.h"
 #include "buttons.h"
+#include "character.h"
 
 #define STATUS_MSG_H 40
 #define INFO_ROW_H 14
@@ -370,10 +371,18 @@ static void draw_keyboard(void) {
     }
 }
 
-static void set_status(uint16_t color, uint16_t text_color, const char *label) {
+#define CHAR_SIZE 32
+#define CHAR_X (ST7789_WIDTH - CHAR_SIZE - 4)
+#define CHAR_Y ((STATUS_MSG_H - CHAR_SIZE) / 2)
+
+static void set_status(uint16_t color, uint16_t text_color, const char *label, face_state_t face) {
     st7789_fill_rect(0, 0, ST7789_WIDTH, STATUS_MSG_H, color);
+    // Label wraps to (CHAR_X - 16) instead of the full width -- the mascot lives in the status
+    // bar's right edge, so the text must stay clear of it the same way the info row's SSID
+    // already stays clear of overflowing into the transcript below it.
     st7789_draw_text(8, (STATUS_MSG_H - 8) / 2, label, TEXT_SCALE, text_color, color,
-                      ST7789_WIDTH - 16);
+                      CHAR_X - 16);
+    character_draw(CHAR_X, CHAR_Y, CHAR_SIZE, color, face);
 }
 
 // Always-visible WiFi signal strength + clock strip, separate from the colored status message
@@ -421,17 +430,18 @@ static void send_message(void) {
         for (int i = 0; i < r.n_finalized; i++) append_utf8(s_typed, &s_typed_len, sizeof(s_typed), r.finalized[i]);
     }
     draw_transcript(); // show "You: ..." immediately, AI side still blank from the previous turn
-    set_status(COLOR_STATUS_BUSY, COLOR_STATUS_TEXT_DARK, "Asking Gemini...");
+    set_status(COLOR_STATUS_BUSY, COLOR_STATUS_TEXT_DARK, "Asking Gemini...", FACE_THINKING);
     printf("\n--- asking Gemini: \"%s\" ---\n", s_typed);
     bool ok = gemini_chat(GEMINI_API_KEY, s_typed, s_reply_buf, sizeof(s_reply_buf));
     printf("%s: %s\n", ok ? "reply" : "error", s_reply_buf);
     set_status(ok ? COLOR_STATUS_READY : COLOR_STATUS_ERROR, COLOR_STATUS_TEXT_DARK,
-               ok ? "AiChat - ready" : "AiChat - error");
+               ok ? "AiChat - ready" : "AiChat - error", ok ? FACE_TALKING_B : FACE_SAD);
     draw_info_row();
 
-    draw_transcript();
-
+    draw_transcript(); // show the reply text at the same moment the mascot starts "talking"
     if (ok) {
+        character_talk_animation(CHAR_X, CHAR_Y, CHAR_SIZE, COLOR_STATUS_READY);
+        character_draw(CHAR_X, CHAR_Y, CHAR_SIZE, COLOR_STATUS_READY, FACE_HAPPY);
         bool logged = log_message(LOG_SERVER_URL, LOG_SERVER_TOKEN, "user", s_typed) &&
                       log_message(LOG_SERVER_URL, LOG_SERVER_TOKEN, "ai", s_reply_buf);
         printf("log: %s\n", logged ? "ok" : "failed (conversation still shown on screen)");
@@ -511,7 +521,7 @@ static void enter_settings(void) {
 static void exit_settings(void) {
     s_screen = SCREEN_CHAT;
     st7789_fill_screen(COLOR_BG);
-    set_status(COLOR_STATUS_READY, COLOR_STATUS_TEXT_DARK, "AiChat - ready");
+    set_status(COLOR_STATUS_READY, COLOR_STATUS_TEXT_DARK, "AiChat - ready", FACE_IDLE);
     draw_info_row();
     draw_transcript();
     draw_typed_preview();
@@ -705,7 +715,8 @@ int main(void) {
     hangul_ime_reset(&s_ime);
     st7789_fill_screen(COLOR_BG);
     set_status(err == 0 ? COLOR_STATUS_READY : COLOR_STATUS_ERROR, COLOR_STATUS_TEXT_DARK,
-               err == 0 ? "AiChat - ready" : "AiChat - no WiFi");
+               err == 0 ? "AiChat - ready" : "AiChat - no WiFi",
+               err == 0 ? FACE_IDLE : FACE_SAD);
     draw_info_row();
     s_reply_buf[0] = '\0';
     draw_transcript();

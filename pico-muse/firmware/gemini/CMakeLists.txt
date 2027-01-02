@@ -1,5 +1,6 @@
 add_executable(aichat_gemini_chat
     main.c
+    character.c
     https_client.c
     gemini_client.c
     log_client.c
